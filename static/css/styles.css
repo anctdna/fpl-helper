@@ -81,6 +81,7 @@ svg { display: block; }
 .nav-ico { width: 18px; height: 18px; opacity: .9; }
 .nav-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); margin-left: auto; display: none; }
 .nav-dot.show { display: block; box-shadow: 0 0 10px var(--green); }
+.nav-badge { margin-left: auto; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 6px; background: var(--green-soft); color: var(--green); font-variant-numeric: tabular-nums; }
 .sidebar-foot { margin-top: auto; padding: 16px 10px 4px; border-top: 1px solid var(--border-soft); }
 .side-stat { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted-2); padding: 4px 0; }
 .side-stat strong { color: var(--text); font-variant-numeric: tabular-nums; }
@@ -375,6 +376,29 @@ tbody tr.clickable { cursor: pointer; }
 .fdr-seg { display: flex; gap: 2px; }
 .fdr-seg button { width: 21px; height: 21px; border-radius: 5px; border: 1px solid var(--border); background: transparent; font-size: 10px; color: var(--muted); padding: 0; }
 .fdr-seg button.active { background: var(--purple); border-color: transparent; color: #fff; font-weight: 700; }
+/* ---------- betting odds page ---------- */
+.odds-input { width: 88px; text-align: center; padding: 6px 7px; font-variant-numeric: tabular-nums; }
+.odds-input.empty { border-color: var(--border-soft); color: var(--muted-2); }
+.odds-textarea {
+  width: 100%; min-height: 152px; resize: vertical; background: var(--bg-2);
+  border: 1px solid var(--border); border-radius: 10px; padding: 11px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6;
+  color: var(--text); outline: none;
+}
+.odds-textarea:focus { border-color: var(--purple); box-shadow: 0 0 0 3px var(--purple-soft); }
+.odds-table tbody tr.active { background: rgba(161,123,255,.10); }
+.odds-table tbody tr { cursor: pointer; }
+.odds-table td { padding: 8px 10px; }
+.odds-chip { display: inline-flex; align-items: center; justify-content: center; min-width: 52px; padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.odds-chip.up { background: var(--green-soft); color: var(--green); }
+.odds-chip.down { background: var(--red-soft); color: var(--red); }
+.odds-chip.neutral { background: var(--surface-3); color: var(--muted); }
+.share-track { width: 92px; height: 5px; border-radius: 4px; background: var(--surface-3); overflow: hidden; }
+.share-track i { display: block; height: 100%; background: linear-gradient(90deg, #6d4de0, #b18cff); border-radius: 4px; }
+.odds-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: var(--muted-2); }
+.odds-legend b { color: var(--text); font-weight: 600; }
+.odds-step { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 10px; }
+.odds-step .num-badge { width: 21px; height: 21px; flex: 0 0 auto; border-radius: 6px; background: var(--purple-soft); color: #c3a8ff; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
 .formula { background: var(--bg-2); border: 1px solid var(--border-soft); border-radius: 10px; padding: 14px; font-size: 12px; color: var(--muted); line-height: 1.7; }
 .formula code { color: #c3a8ff; background: var(--purple-soft); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
 .callout { display: flex; gap: 11px; align-items: flex-start; background: var(--purple-soft); border: 1px solid rgba(161,123,255,.22); border-radius: 11px; padding: 13px; font-size: 12px; color: #cbb9f5; }

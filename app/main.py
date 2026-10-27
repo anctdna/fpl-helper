@@ -20,7 +20,8 @@ from .config import (
     SETTING_RANGES,
     SQUAD_QUOTA,
 )
-from .model import compute_metrics
+from .model import compute_metrics, odds_report
+from .odds import clean_odds, convert_values, parse_odds_text
 from .optimizer import build_demo_squad, optimize, validate_squad
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -71,12 +72,14 @@ def _missing_squad_players(squad: dict[str, Any], players: list[dict[str, Any]])
 
 
 def _sanitise_settings(patch: dict[str, Any]) -> dict[str, Any]:
-    allowed = set(_settings().keys()) | {"fdr", "locked", "banned"}
+    current = _settings()
+    allowed = set(current.keys()) | {"fdr", "locked", "banned", "odds", "odds_mode"}
+    raw_keys = ("fdr", "locked", "banned", "horizon", "odds", "odds_mode")
     clean: dict[str, Any] = {}
     for key, value in patch.items():
         if key not in allowed or key == "active_snapshot_id":
             continue
-        if key in ("fdr", "locked", "banned", "horizon"):
+        if key in raw_keys:
             clean[key] = value
             continue
         if key in SETTING_RANGES:
@@ -89,6 +92,22 @@ def _sanitise_settings(patch: dict[str, Any]) -> dict[str, Any]:
             except (TypeError, ValueError):
                 continue
         clean[key] = value
+
+    # Betting odds need their own validation and mode-aware conversion.
+    clubs = sorted({p["club_name"] for p in db.load_players()})
+    old_mode = current.get("odds_mode", "win")
+    new_mode = clean.get("odds_mode", old_mode)
+    if new_mode not in ("win", "direct"):
+        new_mode = old_mode
+    clean["odds_mode"] = new_mode
+    if "odds" in clean or new_mode != old_mode:
+        raw_odds = clean.get("odds", current.get("odds", {}))
+        if "odds" not in clean and new_mode != old_mode:
+            raw_odds = convert_values(
+                raw_odds, old_mode, new_mode,
+                current.get("odds_strength", 1.0), current.get("odds_defence_weight", 0.7),
+            )
+        clean["odds"] = clean_odds(raw_odds if isinstance(raw_odds, dict) else {}, clubs, new_mode)
     return clean
 
 
@@ -158,6 +177,13 @@ def bootstrap() -> dict[str, Any]:
         "clubs": sorted({p["club_name"] for p in players}),
         "positions": [{"code": p, "label": POSITION_LABELS[p], "quota": SQUAD_QUOTA[p]} for p in POSITION_ORDER],
         "horizons": [{"code": k, **v} for k, v in HORIZONS.items()],
+        "odds_info": {
+            "mode": model_meta.get("odds_mode", "win"),
+            "set_count": model_meta.get("odds_set_count", 0),
+            "clubs_total": model_meta.get("odds_clubs_total", 0),
+            "clubs": model_meta.get("odds_clubs", []),
+            "future_weight": model_meta.get("odds_future_weight", 0.2),
+        },
         "defaults": {"setting_ranges": SETTING_RANGES},
     }
 
@@ -211,6 +237,45 @@ async def update_settings(request: Request) -> dict[str, Any]:
 def reset_settings() -> dict[str, Any]:
     from .config import DEFAULT_SETTINGS
     return {"settings": db.save_settings(dict(DEFAULT_SETTINGS))}
+
+
+# -------------------------------------------------------------- betting odds
+@app.get("/api/odds")
+def get_odds() -> dict[str, Any]:
+    """Per-club coefficients and how their effect is distributed to players."""
+    return odds_report(db.load_players(), _settings())
+
+
+@app.post("/api/odds/bulk")
+async def odds_bulk(request: Request) -> dict[str, Any]:
+    """Paste a list of 'Club 1.85' lines; unknown clubs are reported back."""
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, "Ожидается JSON-объект")
+    settings = _settings()
+    clubs = sorted({p["club_name"] for p in db.load_players()})
+    mode = body.get("mode") or settings.get("odds_mode", "win")
+    if mode not in ("win", "direct"):
+        mode = "win"
+    old_mode = settings.get("odds_mode", "win")
+    parsed, problems = parse_odds_text(body.get("text", ""), clubs, mode)
+    current_odds = settings.get("odds", {}) or {}
+    if mode != old_mode:
+        current_odds = convert_values(
+            current_odds, old_mode, mode,
+            settings.get("odds_strength", 1.0), settings.get("odds_defence_weight", 0.7),
+        )
+    merged = parsed if body.get("replace") else {**current_odds, **parsed}
+    patch = {"odds": merged, "odds_mode": mode}
+    saved = db.save_settings(_sanitise_settings(patch))
+    return {
+        "odds": saved["odds"],
+        "mode": saved["odds_mode"],
+        "matched": list(parsed.keys()),
+        "errors": problems,
+        "set_count": len(saved["odds"]),
+    }
+
 
 
 # ---------------------------------------------------------------------- squad

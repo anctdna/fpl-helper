@@ -72,6 +72,13 @@ DEFAULT_SETTINGS = {
     "shrink_next": 2.5,
     "shrink_season": 4.0,
     "fdr_strength": 1.0,
+    # --- betting odds for the NEXT match ---------------------------------
+    "odds_mode": "win",          # "win" = decimal 1X2 odds, "direct" = ready multiplier
+    "odds": {},                  # club_name -> coefficient
+    "odds_strength": 1.0,        # global dial: 0 = ignore odds, 2 = double effect
+    "odds_defence_weight": 0.7,  # how strongly the same odds move xGC / clean sheets
+    "odds_concentration": 0.65,  # 0 = distribute evenly, 1 = strictly by xG/xA share
+    "odds_future_weight": 0.2,   # share of the next match inside the long horizon
     "market_weight": 0.15,
     "differential_bias": 0.0,
     "rotation_penalty": 0.5,
@@ -94,7 +101,10 @@ SETTING_RANGES = {
     "w_model": (0.0, 1.0), "w_form": (0.0, 1.0), "w_season": (0.0, 1.0),
     "s_model": (0.0, 1.0), "s_form": (0.0, 1.0), "s_season": (0.0, 1.0),
     "shrink_next": (0.0, 8.0), "shrink_season": (0.0, 10.0),
-    "fdr_strength": (0.0, 2.0), "market_weight": (0.0, 1.0),
+    "fdr_strength": (0.0, 2.0),
+    "odds_strength": (0.0, 2.0), "odds_defence_weight": (0.0, 1.0),
+    "odds_concentration": (0.0, 1.0), "odds_future_weight": (0.0, 1.0),
+    "market_weight": (0.0, 1.0),
     "differential_bias": (-1.0, 1.0), "rotation_penalty": (0.0, 2.0),
     "bench_weight": (0.0, 0.5), "hit_cost": (0.0, 12.0), "discount": (0.5, 1.0),
     "bank": (0.0, 50.0), "wildcard_budget": (50.0, 200.0),

@@ -8,6 +8,7 @@
     recommend: ['Рекомендации', 'Оптимальные трансферы и стартовый состав'],
     players: ['Игроки', 'Вся статистика и прогноз ожидаемых очков'],
     squad: ['Мой состав', 'Отметьте 15 игроков вашей команды'],
+    odds: ['Коэффициенты', 'Ставки на следующий матч, автоматически распределённые по игрокам'],
     data: ['Данные', 'Еженедельная загрузка CSV и история изменений'],
     settings: ['Модель и правила', 'Настройте прогноз под свою стратегию'],
   };
@@ -30,6 +31,11 @@
     quick: null,
     compare: null,
     uploadResult: null,
+    odds: null,
+    oddsDraft: '',
+    oddsExpand: null,
+    oddsErrors: [],
+    oddsMode: 'win',
     opt: { mode: 'transfers', horizon: 'balanced' },
     filters: { search: '', position: '', club: '', sort: 'ep_balanced', dir: -1,
       epField: 'ep_balanced', minMinutes: 0, onlyFit: false, page: 1, perPage: 25 },
@@ -52,6 +58,7 @@
       state.modelMeta = d.model_meta || {};
       state.diff = d.diff || null;
       state.missing = d.missing_squad_players || [];
+      state.oddsMode = (d.odds_info || {}).mode || state.settings.odds_mode || 'win';
       if (!state.opt.horizon) state.opt.horizon = state.settings.horizon || 'balanced';
       updateChrome();
       render();
@@ -71,6 +78,12 @@
     document.getElementById('side-games').textContent = state.modelMeta.games_played || '—';
     const dot = document.getElementById('nav-dot');
     dot.classList.toggle('show', !!(state.quick && state.quick.num_transfers > 0));
+    const info = (state.data && state.data.odds_info) || {};
+    const badge = document.getElementById('odds-nav-badge');
+    if (badge) {
+      badge.textContent = `${info.set_count || 0}/${info.clubs_total || 0}`;
+      badge.classList.toggle('hidden', !info.set_count);
+    }
   }
 
   function navigate(page) {
@@ -85,6 +98,7 @@
     render();
     if (page === 'recommend' && !state.result && !state.busy) runOptimize();
     if (page === 'dashboard' && !state.lineup && !state.busy) computeDashboard();
+    if (page === 'odds') loadOdds();
   }
 
   function render() {
@@ -92,7 +106,7 @@
     if (!root) return;
     const renders = {
       dashboard: renderDashboard, recommend: renderRecommend, players: renderPlayers,
-      squad: renderSquad, data: renderData, settings: renderSettings,
+      squad: renderSquad, odds: renderOdds, data: renderData, settings: renderSettings,
     };
     root.innerHTML = renders[state.page]();
     UI.hydrateIcons(root);
@@ -179,6 +193,16 @@
         <div class="li-value pos">${N(p.ep_next, 1)}</div>
       </div>`).join('');
 
+    const oddsInfo = (state.data && state.data.odds_info) || {};
+    const topOdds = (oddsInfo.clubs || []).filter(c => c.odds !== null)
+      .sort((a, b) => b.attack_mult - a.attack_mult).slice(0, 3)
+      .map(c => `${E(c.club)} ×${N(c.attack_mult, 2)}`).join(', ');
+    const oddsStrip = oddsInfo.set_count ? `<div class="alert alert-info" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+      <div class="grow"><b>Коэффициенты следующего матча заданы</b> для ${oddsInfo.set_count} из ${oddsInfo.clubs_total} клубов.
+      ${topOdds ? `Максимальный множитель атаки: ${topOdds}.` : ''} Прогноз уже пересчитан.</div>
+      <button class="btn btn-sm btn-primary" data-act="goto" data-page="odds">Изменить</button>
+    </div>` : '';
+
     const diffHtml = state.diff ? `
       <div class="list-item"><div class="grow"><div class="li-name">Изменений цены</div><div class="li-sub">с прошлой загрузки</div></div><div class="li-value warn">${state.diff.price_changes}</div></div>
       <div class="list-item"><div class="grow"><div class="li-name">Прибавили очков</div><div class="li-sub">игроков в общей базе</div></div><div class="li-value pos">${state.diff.players_gained_points}</div></div>
@@ -190,6 +214,7 @@
       ${demo ? `<div class="alert alert-info"><b>Демонстрационный состав.</b> Это автоматически собранный пример, а не ваша команда. Откройте «Мой состав» и замените игроков на своих — рекомендации пересчитаются.
         <div class="row" style="margin-top:10px"><button class="btn btn-sm btn-primary" data-act="goto" data-page="squad">Настроить состав</button><button class="btn btn-sm btn-ghost" data-act="dismiss-demo">Скрыть баннер</button></div></div>` : ''}
       ${!state.validation.valid ? `<div class="alert alert-warn"><b>Состав заполнен не полностью.</b> ${E((state.validation.errors || []).join(' '))}</div>` : ''}
+      ${oddsStrip}
       ${kpis}
       <div class="split" style="margin-top:16px">
         <div class="card">
@@ -254,7 +279,8 @@
     return `
       <div class="card">
         <div class="card-head"><div><h2>Параметры расчёта</h2><div class="sub">Точная оптимизация с ограничениями FPL: 15 игроков, 11 в основе, максимум 3 из клуба, бюджет и штрафы</div></div>
-          <span class="badge badge-purple">MILP · HiGHS</span></div>
+          <div class="row"><span class="badge ${(state.data.odds_info || {}).set_count ? 'badge-green' : 'badge-grey'}">ставки ${(state.data.odds_info || {}).set_count || 0}/${(state.data.odds_info || {}).clubs_total || state.clubs.length}</span>
+          <span class="badge badge-purple">MILP · HiGHS</span></div></div>
         <div class="grid grid-2" style="gap:18px">
           <div>
             <label class="field">Режим
@@ -274,7 +300,9 @@
           <button class="btn btn-primary" id="run-optimize" data-act="run-optimize">${UI.icon('spark', 15)} Рассчитать</button>
           <button class="btn btn-ghost" data-act="compare-horizons">${UI.icon('chart', 15)} Сравнить горизонты</button>
           <button class="btn btn-ghost" data-act="model-info">${UI.icon('info', 15)} Как это считается</button>
+          <button class="btn btn-ghost" data-act="goto" data-page="odds">${UI.icon('target', 15)} Коэффициенты</button>
         </div>
+        <div class="small muted" style="margin-top:12px;line-height:1.6">Коэффициенты из ставок заданы только на <b>следующий матч</b>: в горизонте «Следующий тур» они учитываются полностью, в «Балансе» — примерно на 60%, в «Дистанции» — с весом ${N(state.settings.odds_future_weight ?? 0.2, 2)}.</div>
       </div>
       ${r && r.status === 'infeasible' ? `<div class="alert alert-error" style="margin-top:16px"><b>Решение не найдено.</b> ${E(r.message)} <div class="tiny">${E(r.details || '')}</div></div>` : ''}
       ${r && r.status === 'optimal' ? resultHtml(r) : `<div class="card" style="margin-top:16px"><div class="empty-state">Задайте параметры и нажмите «Рассчитать».</div></div>`}
@@ -385,8 +413,11 @@
       ['now_cost', 'Цена'], [epField, 'Прогноз'], ['form', 'Форма'],
       ['xg90', 'xG/90'], ['xa90', 'xA/90'], ['xgc90', 'xGC/90'],
       ['minutes', 'Мин'], ['selected_by_percent', 'Влад.%'], ['cost_change_event', 'Δ цены'],
+      ['odds_points', 'Ставки'],
     ];
-    const head = columns.map(([key, label]) => `<th class="sortable ${key === 'now_cost' || key === epField || key === 'form' || key === 'xg90' || key === 'xa90' || key === 'minutes' || key === 'selected_by_percent' ? 'num' : ''}" data-act="sort" data-col="${key}">${label}${f.sort === key ? (dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('');
+    const numericCols = ['now_cost', epField, 'form', 'xg90', 'xa90', 'xgc90', 'minutes',
+      'selected_by_percent', 'cost_change_event', 'odds_points'];
+    const head = columns.map(([key, label]) => `<th class="sortable ${numericCols.includes(key) ? 'num' : ''}" data-act="sort" data-col="${key}">${label}${f.sort === key ? (dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('');
 
     const body = shown.map(p => `<tr class="clickable" data-act="player-open" data-id="${p.player_id}">
       <td><div class="pname">${E(p.player_name)}</div>${p.news ? `<div class="li-sub warn">${E(String(p.news).slice(0, 42))}</div>` : ''}</td>
@@ -401,6 +432,7 @@
       <td class="num muted">${p.minutes}</td>
       <td class="num">${N(p.selected_by_percent, 1)}</td>
       <td class="num ${UI.cls(p.cost_change_event)}">${S(p.cost_change_event, 1)}</td>
+      <td class="num ${UI.cls(p.odds_points)}"><b>${S(p.odds_points, 2)}</b></td>
       <td><button class="btn btn-sm ${inSquad.has(Number(p.player_id)) ? 'btn-ghost' : 'btn-primary'}" data-act="toggle-squad" data-id="${p.player_id}">
         ${inSquad.has(Number(p.player_id)) ? '− убрать' : '+ в состав'}</button></td>
     </tr>`).join('');
@@ -422,7 +454,7 @@
         <label class="switch"><input type="checkbox" data-change="only-fit" ${f.onlyFit ? 'checked' : ''}/> Без травм</label>
         ${locked.size || banned.size ? `<span class="badge badge-purple">заблок.: ${locked.size} · искл.: ${banned.size}</span>` : ''}
       </div>
-      <div class="table-wrap"><table><thead><tr>${head}<th></th></tr></thead><tbody>${body || '<tr><td colspan="13" class="empty-state">Ничего не найдено</td></tr>'}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr>${head}<th></th></tr></thead><tbody>${body || '<tr><td colspan="14" class="empty-state">Ничего не найдено</td></tr>'}</tbody></table></div>
       <div class="row spread" style="margin-top:14px">
         <div class="small muted">Страница ${f.page} из ${pages}</div>
         <div class="row"><button class="btn btn-sm btn-ghost" data-act="page" data-value="${f.page - 1}" ${f.page <= 1 ? 'disabled' : ''}>←</button>
@@ -572,6 +604,181 @@
     });
   }
 
+  // ------------------------------------------------------------------- odds
+  async function loadOdds() {
+    try {
+      state.odds = await api.getOdds();
+      if (state.page === 'odds') render();
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  function oddsChip(value, invert = false) {
+    const v = Number(value || 1);
+    const diff = invert ? 1 - v : v - 1;
+    const tone = diff > 0.02 ? 'up' : diff < -0.02 ? 'down' : 'neutral';
+    return `<span class="odds-chip ${tone}">×${N(v, 2)}</span>`;
+  }
+
+  function oddsTemplate() {
+    const neutral = state.oddsMode === 'win' ? '2.78' : '1.00';
+    return state.clubs.map(c => `${c} ${neutral}`).join('\n');
+  }
+
+  function renderOdds() {
+    if (!state.players.length) return noDataCard();
+    const mode = state.oddsMode;
+    const isWin = mode === 'win';
+    const rep = state.odds;
+    const saved = state.settings.odds || {};
+    const clubs = rep ? rep.clubs : state.clubs.map(c => ({
+      club: c, odds: saved[c] ?? null, probability: null,
+      attack_mult: 1, defence_mult: 1, delta_goals: 0, total_extra_points: 0, players: [],
+    }));
+    const setCount = rep ? rep.set_count : Object.keys(saved).length;
+    const total = clubs.length;
+    const selected = state.oddsExpand && clubs.find(c => c.club === state.oddsExpand)
+      ? state.oddsExpand
+      : (clubs.find(c => c.odds !== null) || clubs[0] || {}).club;
+    const detail = clubs.find(c => c.club === selected) || null;
+    const strongest = [...clubs].filter(c => c.odds !== null)
+      .sort((a, b) => b.attack_mult - a.attack_mult).slice(0, 3);
+    const weakest = [...clubs].filter(c => c.odds !== null)
+      .sort((a, b) => a.attack_mult - b.attack_mult).slice(0, 3);
+
+    const rows = clubs.map(c => {
+      const value = c.odds === null || c.odds === undefined ? '' : c.odds;
+      const prob = c.probability !== null && c.probability !== undefined
+        ? `${Math.round(c.probability * 100)}%` : '—';
+      return `<tr class="${c.club === selected ? 'active' : ''}" data-act="odds-club" data-club="${E(c.club)}">
+        <td><span class="pname">${E(c.club)}</span></td>
+        <td><input class="odds-input ${value === '' ? 'empty' : ''}" type="number" step="0.01"
+             min="${isWin ? 1.01 : 0.4}" max="${isWin ? 30 : 2}" value="${E(value)}" placeholder="—"
+             data-change="odds-input" data-club="${E(c.club)}" title="${isWin ? 'Десятичный коэффициент на победу' : 'Множитель атаки'}"></td>
+        <td class="small muted">${prob}</td>
+        <td>${oddsChip(c.attack_mult)}</td>
+        <td>${oddsChip(c.defence_mult, true)}</td>
+        <td class="num ${UI.cls(c.delta_goals)}">${S(c.delta_goals, 2)}</td>
+        <td class="num ${UI.cls(c.total_extra_points)}"><b>${S(c.total_extra_points, 1)}</b></td>
+      </tr>`;
+    }).join('');
+
+    const detailRows = detail && detail.players.length ? detail.players.slice(0, 14).map(p => `
+      <tr data-act="player-open" data-id="${p.player_id}" class="clickable">
+        <td class="pname">${E(p.name)}</td>
+        <td><span class="badge badge-grey">${UI.posShort(p.position)}</span></td>
+        <td class="small muted">${Math.round(p.availability * 100)}%</td>
+        <td><div class="row" style="gap:7px"><div class="share-track"><i style="width:${Math.min(100, p.share_goals * 100 / Math.max(0.0001, detail.players[0].share_goals))}%"></i></div>
+          <span class="tiny muted">${N(p.share_goals * 100, 1)}%</span></div></td>
+        <td class="num ${UI.cls(p.extra_goals)}">${S(p.extra_goals, 2)}</td>
+        <td class="num ${UI.cls(p.extra_points)}"><b>${S(p.extra_points, 2)}</b></td>
+      </tr>`).join('') : '<tr><td colspan="6" class="empty-state">Нет данных о распределении — загружаем…</td></tr>';
+
+    return `
+      <div class="card">
+        <div class="card-head">
+          <div><h2>Коэффициенты на следующий матч</h2>
+            <div class="sub">Одно число на команду → множители атаки и обороны → бонус каждому игроку по его доле в xG/xA</div></div>
+          <div class="row"><span class="badge ${setCount ? 'badge-green' : 'badge-grey'}">задано ${setCount} из ${total}</span>
+            <span class="badge badge-purple">${isWin ? 'ставки 1X2' : 'готовый множитель'}</span></div>
+        </div>
+        <div class="grid grid-2" style="gap:18px">
+          <div>
+            <div class="odds-step"><div class="num-badge">1</div><div class="small muted">Укажите <b>десятичный коэффициент на победу</b> команды в следующем матче (например <b>1.85</b>). Чем ниже коэффициент — тем сильнее команда и тем выше прогноз её игроков. Нейтральное значение ≈ <b>2.78</b>.</div></div>
+            <div class="odds-step"><div class="num-badge">2</div><div class="small muted">Коэффициент переводится в вероятность победы и множители <b>атаки</b> (xG/ассисты) и <b>обороны</b> (xGC → сухие матчи).</div></div>
+            <div class="odds-step"><div class="num-badge">3</div><div class="small muted">Дополнительные голы и ассисты <b>распределяются по игрокам</b> пропорционально их ожидаемому вкладу и вероятности выйти на поле — звезда получает больше, запасной почти ничего.</div></div>
+            <div class="divider"></div>
+            <label class="field">Тип коэффициента
+              <div class="pill-group"><button class="pill accent ${isWin ? 'active' : ''}" data-act="odds-mode" data-value="win">Коэффициент ставок (1X2)</button>
+              <button class="pill accent ${!isWin ? 'active' : ''}" data-act="odds-mode" data-value="direct">Готовый множитель атаки</button></div></label>
+            <div class="small muted" style="margin-top:8px">${isWin
+              ? 'Диапазон 1.01–30.00. Низкий коэффициент = лёгкий матч.'
+              : 'Диапазон 0.40–2.00. 1.00 = нейтрально, 1.20 = на 20% больше ожидаемых голов.'}</div>
+          </div>
+          <div>
+            <label class="field">Быстрый ввод списком <span class="tiny muted">одна строка — одна команда</span></label>
+            <textarea class="odds-textarea" id="odds-draft" data-input="odds-draft"
+              placeholder="Arsenal 1.85&#10;Man City;1.55&#10;Spurs: 2.40&#10;Sunderland 7.50">${E(state.oddsDraft)}</textarea>
+            <div class="row wrap" style="margin-top:10px">
+              <button class="btn btn-primary btn-sm" data-act="odds-apply" data-replace="0">${UI.icon('plus', 14)} Добавить / обновить</button>
+              <button class="btn btn-ghost btn-sm" data-act="odds-apply" data-replace="1">Заменить всё</button>
+              <button class="btn btn-ghost btn-sm" data-act="odds-template">Вставить шаблон</button>
+              <button class="btn btn-danger btn-sm" data-act="odds-clear">Очистить всё</button>
+            </div>
+            ${state.oddsErrors.length ? `<div class="alert alert-warn" style="margin-top:10px">${state.oddsErrors.map(E).join('<br/>')}</div>` : ''}
+            <div class="small muted" style="margin-top:10px">Можно писать короткие названия: <b>Man Utd, Spurs, Forest, Palace, Villa</b>. Разделитель — пробел, <code>;</code> или <code>:</code>.</div>
+          </div>
+        </div>
+      </div>
+
+      ${setCount ? `<div class="card" style="margin-top:16px">
+        <div class="card-head"><div><h3>Эффект по лиге</h3><div class="sub">Суммарный прирост прогноза по всем игрокам клуба на следующий тур</div></div></div>
+        <div class="grid grid-2" style="gap:14px">
+          <div><div class="section-title" style="margin-top:0">Самые сильные по ставкам</div>
+            ${strongest.map(c => `<div class="list-item"><div class="grow"><div class="li-name">${E(c.club)}</div>
+              <div class="li-sub">кф. ${N(c.odds, 2)} · атака ×${N(c.attack_mult, 2)}</div></div>
+              <div class="li-value pos">${S(c.total_extra_points, 1)}</div></div>`).join('')}</div>
+          <div><div class="section-title" style="margin-top:0">Самые слабые по ставкам</div>
+            ${weakest.map(c => `<div class="list-item"><div class="grow"><div class="li-name">${E(c.club)}</div>
+              <div class="li-sub">кф. ${N(c.odds, 2)} · атака ×${N(c.attack_mult, 2)}</div></div>
+              <div class="li-value neg">${S(c.total_extra_points, 1)}</div></div>`).join('')}</div>
+        </div></div>` : ''}
+
+      <div class="card" style="margin-top:16px">
+        <div class="card-head"><div><h2>Коэффициенты по командам</h2>
+          <div class="sub">Нажмите на строку, чтобы увидеть распределение по игрокам. Пустое поле = нейтральный матч.</div></div>
+          <span class="badge badge-grey">${total} клубов</span></div>
+        <div class="table-wrap"><table class="odds-table"><thead><tr>
+          <th>Клуб</th><th>${isWin ? 'Коэффициент' : 'Множитель'}</th><th>Вер. победы</th>
+          <th>Атака</th><th>xGC</th><th class="num">Δ голов</th><th class="num">Σ очков</th>
+        </tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="odds-legend" style="margin-top:12px">
+          <span><b>Атака</b> — множитель ожидаемых голов и ассистов</span>
+          <span><b>xGC</b> — множитель пропущенных голов (ниже = больше сухих матчей)</span>
+          <span><b>Σ очков</b> — сумма поправок всех игроков клуба</span>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="card-head"><div><h2>Распределение: ${E(detail ? detail.club : '—')}</h2>
+          <div class="sub">Дополнительные ожидаемые голы и очки у каждого игрока клуба</div></div>
+          ${detail ? `<div class="row"><span class="badge badge-grey">кф. ${detail.odds === null ? '—' : N(detail.odds, 2)}</span>
+            ${oddsChip(detail.attack_mult)} ${oddsChip(detail.defence_mult, true)}</div>` : ''}</div>
+        ${detail ? `<div class="stat-grid" style="margin-bottom:16px">
+          <div class="stat-box"><span>xG команды за матч</span><strong>${N(detail.team_xg, 2)}</strong></div>
+          <div class="stat-box"><span>Доп. голов</span><strong class="${UI.cls(detail.delta_goals)}">${S(detail.delta_goals, 2)}</strong></div>
+          <div class="stat-box"><span>Доп. ассистов</span><strong class="${UI.cls(detail.delta_assists)}">${S(detail.delta_assists, 2)}</strong></div>
+          <div class="stat-box"><span>Итого очков клубу</span><strong class="${UI.cls(detail.total_extra_points)}">${S(detail.total_extra_points, 1)}</strong></div>
+        </div>` : ''}
+        <div class="table-wrap"><table><thead><tr>
+          <th>Игрок</th><th>Поз</th><th>Готовность</th><th>Доля доп. голов</th>
+          <th class="num">Δ голов</th><th class="num">Δ очков</th>
+        </tr></thead><tbody>${detailRows}</tbody></table></div>
+        <div class="callout" style="margin-top:14px">${UI.icon('info', 17)}<div>
+          Доля считается как <b>xG/90 × вероятность выйти на поле</b>, сглаженная параметром «концентрация».
+          Защитники и вратари дополнительно получают бонус за выросшую вероятность сухого матча.
+          Поправка полностью входит в прогноз <b>следующего тура</b> и с весом ${N(state.settings.odds_future_weight ?? 0.2, 2)} — в прогноз дистанции.
+        </div></div>
+      </div>`;
+  }
+
+  function refreshOddsState() {
+    return (async () => {
+      await loadBootstrap();
+      await loadOdds();
+      render();
+    })();
+  }
+
+  async function saveOddsPatch(patch, message) {
+    try {
+      await api.saveSettings(patch);
+      state.result = null; state.lineup = null; state.quick = null; state.compare = null;
+      await refreshOddsState();
+      computeDashboard();
+      if (message) UI.toast(message);
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
   // -------------------------------------------------------------------- data
   function renderData() {
     const snaps = state.snapshots;
@@ -715,6 +922,25 @@
       </div>
       <div>
         <div class="card">
+          <div class="card-head"><div><h2>Коэффициенты из ставок</h2><div class="sub">Следующий матч · влияние на прогноз</div></div>
+            <span class="badge badge-green">${Object.keys(s.odds || {}).length}/${state.clubs.length}</span></div>
+          <div class="small muted" style="line-height:1.6">Один коэффициент на клуб превращается в множители атаки и xGC, а дополнительные голы распределяются по игрокам по доле xG/xA. Значения вводятся на отдельной вкладке.</div>
+          <label class="field" style="margin-top:12px">Тип коэффициента
+            <div class="pill-group">
+              <button class="pill accent ${s.odds_mode === 'win' ? 'active' : ''}" data-act="odds-mode" data-value="win">Ставки 1X2</button>
+              <button class="pill accent ${s.odds_mode === 'direct' ? 'active' : ''}" data-act="odds-mode" data-value="direct">Множитель атаки</button>
+            </div></label>
+          <div class="divider"></div>
+          <div class="grid grid-2" style="gap:14px">
+            ${slider('odds_strength', 'Сила коэффициентов', '0 — выключить, 2 — удвоить', 0.05)}
+            ${slider('odds_defence_weight', 'Влияние на оборону', 'насколько меняется xGC', 0.05)}
+            ${slider('odds_concentration', 'Концентрация на звёздах', '1 — строго по доле xG/xA', 0.05)}
+            ${slider('odds_future_weight', 'Вес в дистанции', 'доля следующего матча в long-term', 0.05)}
+          </div>
+          <button class="btn btn-primary btn-sm" style="margin-top:14px;width:100%" data-act="goto" data-page="odds">
+            ${UI.icon('target', 14)} Открыть таблицу коэффициентов</button>
+        </div>
+        <div class="card" style="margin-top:16px">
           <div class="card-head"><h2>Правила менеджера</h2></div>
           <div class="grid grid-2" style="gap:14px">
             ${number('hit_cost', 'Штраф за трансфер', 1)}
@@ -731,7 +957,7 @@
           </div>
         </div>
         <div class="card" style="margin-top:16px">
-          <div class="card-head"><div><h2>Сложность календаря по клубам</h2><div class="sub">1 — лёгкие матчи, 5 — сложные. Влияет на xG, ассисты и сухие матчи.</div></div></div>
+          <div class="card-head"><div><h2>Сложность будущих туров (FDR)</h2><div class="sub">1 — лёгкие матчи, 5 — сложные. Грубая оценка календаря; коэффициенты из ставок задаются отдельно и точнее для следующего тура.</div></div></div>
           <div class="fdr-grid">${fdr}</div>
         </div>
         <div class="card" style="margin-top:16px">
@@ -743,7 +969,8 @@
             <b>Что максимизирует решатель</b><br/>
             <code>Σ EP(11 основы) + EP(капитана) + вес·EP(скамейки) − 4·(платные трансферы)</code><br/>
             при ограничениях: 2 ВР / 5 ЗЩ / 5 ПЗ / 3 НП, 11 в основе, ≤3 из клуба, бюджет = банк + стоимость проданных игроков, лимит трансферов.<br/><br/>
-            <b>Горизонт.</b> Для «следующий тур» штраф −4 сравнивается с приростом за один тур; для «дистанции» прогноз умножается на приведённое число туров (дисконт ${N(s.discount, 2)}), поэтому трансферы окупаются чаще.
+            <b>Горизонт.</b> Для «следующий тур» штраф −4 сравнивается с приростом за один тур; для «дистанции» прогноз умножается на приведённое число туров (дисконт ${N(s.discount, 2)}), поэтому трансферы окупаются чаще.<br/><br/>
+            <b>Ставки.</b> Коэффициент клуба → вероятность победы → множители атаки и xGC. Дополнительные голы и ассисты делятся между игроками по их доле xG/xA и готовности выйти на поле. Поправка целиком входит в прогноз следующего тура и с весом ${N(s.odds_future_weight, 2)} — в дистанцию.
           </div>
         </div>
       </div>
@@ -783,7 +1010,12 @@
           Ограничения: позиции 2/5/5/3, схема от 3-4-3 до 5-4-1, не более ${state.settings.max_per_club || 3} игроков из клуба, бюджет с учётом цены продажи, лимит трансферов и список «не продавать».<br/><br/>
           Отдельно считается <b>baseline</b> — лучший стартовый состав без трансферов, чтобы показать честный прирост рекомендации.</div></div>
       </div>
-      <div class="callout" style="margin-top:16px">${UI.icon('info', 18)}<div><b>Важно.</b> В CSV нет календаря матчей, поэтому сложность соперников задаётся вручную на вкладке «Модель и правила». Также нет цен покупки ваших игроков — по умолчанию цена продажи равна текущей; её можно задать в <code>purchase_prices</code> через API для точного расчёта прибыли.</div></div>`,
+      <div class="card" style="margin-top:16px"><div class="card-head"><h3>3. Коэффициенты из ставок</h3></div>
+        <div class="small muted" style="line-height:1.75">
+        Вы вводите один коэффициент на клуб (десятичный коэффициент на победу в следующем матче, например <b>1.85</b>). Он переводится в вероятность победы и в два множителя: <b>атаки</b> (ожидаемые голы и ассисты) и <b>xGC</b> (пропущенные голы → вероятность сухого матча).<br/><br/>
+        Дополнительные голы команды не прибавляются всем поровну: они <b>распределяются между игроками</b> пропорционально <code>xG/90 × вероятность выйти на поле</code>, ассисты — по доле <code>xA/90</code>. Параметр «концентрация» управляет тем, насколько сильнее бонус у звёзд по сравнению с запасными. Защитники и вратари дополнительно получают прирост от выросшей вероятности сухого матча.<br/><br/>
+        Поправка полностью входит в прогноз следующего тура и с весом <b>${N(state.settings.odds_future_weight ?? 0.2, 2)}</b> — в прогноз дистанции, потому что coefficients известны только для ближайшего матча.</div></div>
+      <div class="callout" style="margin-top:16px">${UI.icon('info', 18)}<div><b>Важно.</b> В CSV нет календаря матчей, поэтому сложность соперников нужно добавлять вручную — теперь через коэффициенты на вкладке «Коэффициенты». Также нет цен покупки ваших игроков — по умолчанию цена продажи равна текущей; её можно задать в <code>purchase_prices</code> через API для точного расчёта прибыли.</div></div>`,
     });
   }
 
@@ -866,6 +1098,43 @@
         const fdr = { ...(state.settings.fdr || {}), [btn.dataset.club]: Number(value) };
         queueSettings({ fdr }); render(); break;
       }
+      case 'odds-mode': {
+        if (value === state.oddsMode) break;
+        state.oddsMode = value;
+        await saveOddsPatch({ odds_mode: value }, value === 'win'
+          ? 'Режим: десятичные коэффициенты. Значения пересчитаны.'
+          : 'Режим: готовые множители. Значения пересчитаны.');
+        break;
+      }
+      case 'odds-club': state.oddsExpand = btn.dataset.club; render(); break;
+      case 'odds-template':
+        state.oddsDraft = oddsTemplate();
+        state.oddsErrors = [];
+        render();
+        UI.toast('Шаблон вставлен — замените значения на свои');
+        break;
+      case 'odds-apply': {
+        const area = document.getElementById('odds-draft');
+        const text = state.oddsDraft || (area ? area.value : '');
+        try {
+          const res = await api.oddsBulk(text, state.oddsMode, btn.dataset.replace === '1');
+          state.oddsErrors = res.errors || [];
+          state.oddsMode = res.mode;
+          if (!res.errors.length) state.oddsDraft = '';
+          state.result = null; state.lineup = null; state.quick = null; state.compare = null;
+          await refreshOddsState();
+          computeDashboard();
+          UI.toast(`Применено: ${res.matched.length} клубов${res.errors.length ? ` · ошибок: ${res.errors.length}` : ''}. Прогноз пересчитан.`,
+            res.errors.length ? 'err' : 'ok');
+        } catch (err) { UI.toast(err.message, 'err'); }
+        break;
+      }
+      case 'odds-clear': UI.confirmDialog('Очистить коэффициенты?',
+        'Все введённые коэффициенты будут удалены, прогноз вернётся к нейтральному календарю.',
+        async () => {
+          state.oddsDraft = ''; state.oddsErrors = []; state.oddsExpand = null;
+          await saveOddsPatch({ odds: {} }, 'Коэффициенты очищены');
+        }, 'Очистить'); break;
       case 'snap-activate': await activateSnapshot(id); break;
       case 'snap-delete': UI.confirmDialog('Удалить загрузку?', 'История этой версии данных будет удалена без возможности восстановления.', async () => {
         try { await api.removeSnapshot(id); await loadBootstrap(true); state.compare = null; UI.toast('Загрузка удалена'); }
@@ -888,6 +1157,14 @@
       case 'setting': queueSettings({ [el.dataset.key]: Number(el.value) }); break;
       case 'setting-num': queueSettings({ [el.dataset.key]: Number(el.value) }); break;
       case 'setting-str': queueSettings({ [el.dataset.key]: el.value }); break;
+      case 'odds-input': {
+        const club = el.dataset.club;
+        const odds = { ...(state.settings.odds || {}) };
+        if (el.value === '') delete odds[club];
+        else odds[club] = Number(el.value);
+        saveOddsPatch({ odds }, 'Коэффициент сохранён — прогноз пересчитан');
+        break;
+      }
       case 'diff-select': {
         const [from, to] = el.value.split('|').map(Number);
         api.diff(from, to).then(d => { state.diff = d; render(); }).catch(err => UI.toast(err.message, 'err'));
@@ -899,6 +1176,10 @@
   let searchTimer = null;
   function inputHandler(e) {
     const el = e.target;
+    if (el.dataset.input === 'odds-draft') {
+      state.oddsDraft = el.value;
+      return;
+    }
     if (el.type === 'range' && el.dataset.change === 'setting') {
       const num = document.querySelector(`[data-number="${el.dataset.key}"]`);
       if (num) num.value = el.value;

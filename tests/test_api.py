@@ -117,3 +117,63 @@ def test_player_detail_has_history(client):
     assert len(detail["history"]) == 1
     assert "ep_next" in detail["history"][0]
     assert client.get("/api/players/999999").status_code == 404
+
+
+def test_odds_endpoints_and_effect_on_optimisation(client):
+    report = client.get("/api/odds").json()
+    assert report["mode"] == "win"
+    assert report["clubs_total"] == 20
+    assert report["set_count"] == 0
+
+    baseline = client.post("/api/optimize", json={"mode": "lineup", "horizon": "next"}).json()
+    assert baseline["status"] == "optimal"
+
+    text = "Arsenal 1.45\nman city;1,55\nSpurs: 2.40\nSunderland 7.50\nbroken line"
+    res = client.post("/api/odds/bulk", json={"text": text, "replace": False})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert set(body["matched"]) == {"Arsenal", "Man City", "Spurs", "Sunderland"}
+    assert len(body["errors"]) == 1
+    assert body["set_count"] == 4
+
+    boot = client.get("/api/bootstrap").json()
+    assert boot["odds_info"]["set_count"] == 4
+    assert boot["settings"]["odds"]["Arsenal"] == 1.45
+    arsenal = next(c for c in boot["odds_info"]["clubs"] if c["club"] == "Arsenal")
+    assert arsenal["attack_mult"] > 1.4
+
+    detail = client.get("/api/odds").json()
+    club = next(c for c in detail["clubs"] if c["club"] == "Arsenal")
+    assert abs(sum(p["share_goals"] for p in club["players"]) - 1.0) < 1e-3
+    assert club["delta_goals"] > 0.5
+
+    changed = client.post("/api/optimize", json={"mode": "lineup", "horizon": "next"}).json()
+    assert changed["status"] == "optimal"
+    assert changed["projected_points"] != baseline["projected_points"]
+
+
+def test_odds_mode_switch_converts_values_and_reset_clears(client):
+    client.put("/api/settings", json={"odds": {"Arsenal": 1.45, "Nowhere FC": 2.0}})
+    settings = client.get("/api/bootstrap").json()["settings"]
+    assert settings["odds"] == {"Arsenal": 1.45}
+
+    switched = client.put("/api/settings", json={"odds_mode": "direct"}).json()["settings"]
+    assert switched["odds_mode"] == "direct"
+    assert 1.4 < switched["odds"]["Arsenal"] < 1.6
+
+    report = client.get("/api/odds").json()
+    assert report["mode"] == "direct"
+    assert next(c for c in report["clubs"] if c["club"] == "Arsenal")["probability"] is None
+
+    client.post("/api/settings/reset")
+    after = client.get("/api/bootstrap").json()
+    assert after["settings"]["odds"] == {}
+    assert after["settings"]["odds_mode"] == "win"
+    assert after["odds_info"]["set_count"] == 0
+
+
+def test_bulk_replace_and_clear(client):
+    client.post("/api/odds/bulk", json={"text": "Arsenal 1.45\nSpurs 2.0"})
+    res = client.post("/api/odds/bulk", json={"text": "Liverpool 1.90", "replace": True}).json()
+    assert res["odds"] == {"Liverpool": 1.9}
+    assert res["set_count"] == 1

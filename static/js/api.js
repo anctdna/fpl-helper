@@ -26,6 +26,10 @@ const api = (() => {
     optimize: (params) => request('/api/optimize', { method: 'POST', body: params }),
     saveSettings: (patch) => request('/api/settings', { method: 'PUT', body: patch }),
     resetSettings: () => request('/api/settings/reset', { method: 'POST' }),
+    getOdds: () => request('/api/odds'),
+    oddsBulk: (text, mode, replace) => request('/api/odds/bulk', {
+      method: 'POST', body: { text, mode, replace },
+    }),
     saveSquad: (squad) => request('/api/squad', { method: 'PUT', body: squad }),
     applySquad: (payload) => request('/api/squad/apply', { method: 'POST', body: payload }),
     demoSquad: () => request('/api/squad/demo', { method: 'POST' }),
