@@ -1,0 +1,1012 @@
+/* FPL Helper — single page application logic. */
+(function () {
+  'use strict';
+  const E = UI.esc, N = UI.num, M = UI.money, S = UI.signed;
+
+  const PAGE_META = {
+    dashboard: ['Обзор', 'Ваш состав и прогноз на ближайшие туры'],
+    recommend: ['Рекомендации', 'Оптимальные трансферы и стартовый состав'],
+    players: ['Игроки', 'Вся статистика и прогноз ожидаемых очков'],
+    squad: ['Мой состав', 'Отметьте 15 игроков вашей команды'],
+    data: ['Данные', 'Еженедельная загрузка CSV и история изменений'],
+    settings: ['Модель и правила', 'Настройте прогноз под свою стратегию'],
+  };
+
+  const state = {
+    page: 'dashboard',
+    data: null,
+    players: [],
+    byId: {},
+    settings: {},
+    squad: {},
+    validation: {},
+    snapshots: [],
+    clubs: [],
+    modelMeta: {},
+    diff: null,
+    missing: [],
+    result: null,
+    lineup: null,
+    quick: null,
+    compare: null,
+    uploadResult: null,
+    opt: { mode: 'transfers', horizon: 'balanced' },
+    filters: { search: '', position: '', club: '', sort: 'ep_balanced', dir: -1,
+      epField: 'ep_balanced', minMinutes: 0, onlyFit: false, page: 1, perPage: 25 },
+    busy: false,
+  };
+
+  // ------------------------------------------------------------------ bootstrap
+  async function loadBootstrap(showLoader = false) {
+    if (showLoader) document.getElementById('content').style.opacity = '.45';
+    try {
+      state.data = await api.bootstrap();
+      const d = state.data;
+      state.players = d.players || [];
+      state.byId = Object.fromEntries(state.players.map(p => [Number(p.player_id), p]));
+      state.settings = d.settings || {};
+      state.squad = d.squad || {};
+      state.validation = d.squad_validation || {};
+      state.snapshots = d.snapshots || [];
+      state.clubs = d.clubs || [];
+      state.modelMeta = d.model_meta || {};
+      state.diff = d.diff || null;
+      state.missing = d.missing_squad_players || [];
+      if (!state.opt.horizon) state.opt.horizon = state.settings.horizon || 'balanced';
+      updateChrome();
+      render();
+    } catch (err) {
+      UI.toast(err.message, 'err');
+      document.getElementById('content').innerHTML = `<div class="card"><div class="empty-state">Не удалось загрузить данные: ${E(err.message)}</div></div>`;
+    } finally {
+      document.getElementById('content').style.opacity = '1';
+    }
+  }
+
+  function updateChrome() {
+    const snap = state.data && state.data.snapshot;
+    const label = snap ? `${(snap.extracted_at || snap.uploaded_at || '').slice(0, 10)} · ${snap.player_count} игроков` : 'Нет данных';
+    document.getElementById('dataset-label').textContent = label;
+    document.getElementById('side-players').textContent = state.players.length || '—';
+    document.getElementById('side-games').textContent = state.modelMeta.games_played || '—';
+    const dot = document.getElementById('nav-dot');
+    dot.classList.toggle('show', !!(state.quick && state.quick.num_transfers > 0));
+  }
+
+  function navigate(page) {
+    if (!PAGE_META[page]) return;
+    state.page = page;
+    document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
+    document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === `page-${page}`));
+    document.getElementById('page-title').textContent = PAGE_META[page][0];
+    document.getElementById('page-subtitle').textContent = PAGE_META[page][1];
+    document.getElementById('sidebar').classList.remove('open');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    render();
+    if (page === 'recommend' && !state.result && !state.busy) runOptimize();
+    if (page === 'dashboard' && !state.lineup && !state.busy) computeDashboard();
+  }
+
+  function render() {
+    const root = document.getElementById(`page-${state.page}`);
+    if (!root) return;
+    const renders = {
+      dashboard: renderDashboard, recommend: renderRecommend, players: renderPlayers,
+      squad: renderSquad, data: renderData, settings: renderSettings,
+    };
+    root.innerHTML = renders[state.page]();
+    UI.hydrateIcons(root);
+  }
+
+  // ---------------------------------------------------------------- computations
+  async function computeDashboard() {
+    if (!state.players.length) return;
+    try {
+      const [lineup, quick] = await Promise.all([
+        api.optimize({ mode: state.validation.valid ? 'lineup' : 'wildcard', horizon: 'next' }),
+        api.optimize({ mode: 'transfers', horizon: 'balanced' }),
+      ]);
+      state.lineup = lineup.status === 'optimal' ? lineup : null;
+      state.quick = quick.status === 'optimal' ? quick : null;
+      updateChrome();
+      if (state.page === 'dashboard') render();
+    } catch (err) { console.warn('dashboard compute', err); }
+  }
+
+  async function runOptimize(extra = {}) {
+    if (state.busy) return;
+    state.busy = true;
+    const btn = document.getElementById('run-optimize');
+    if (btn) { btn.disabled = true; btn.innerHTML = `${UI.icon('refresh', 15)} Считаем…`; }
+    try {
+      const params = {
+        mode: state.opt.mode,
+        horizon: state.opt.horizon,
+        free_transfers: Number(elValue('opt-ft', state.squad.free_transfers ?? 1)),
+        max_transfers: Number(elValue('opt-max', state.settings.max_transfers ?? 5)),
+        bank: Number(elValue('opt-bank', state.squad.bank ?? 0)),
+        ...extra,
+      };
+      state.result = await api.optimize(params);
+      state.opt.mode = params.mode;
+      state.opt.horizon = params.horizon;
+    } catch (err) { UI.toast(err.message, 'err'); }
+    finally {
+      state.busy = false;
+      render();
+      UI.hydrateIcons();
+    }
+  }
+
+  function elValue(id, fallback) {
+    const el = document.getElementById(id);
+    return el && el.value !== '' ? el.value : fallback;
+  }
+
+  // ------------------------------------------------------------------ dashboard
+  function renderDashboard() {
+    if (!state.players.length) return noDataCard();
+    const demo = state.squad.is_demo;
+    const lineup = state.lineup;
+    const quick = state.quick;
+    const proj = lineup ? lineup.projected_per_gw : 0;
+    const gain = quick ? quick.gain : null;
+    const kpis = `
+      <div class="grid grid-4">
+        ${kpi('Прогноз на ближайший тур', `${N(proj, 1)}`, 'очков стартового состава с капитаном', 'green')}
+        ${kpi('Стоимость состава', `${M(state.validation.team_value || 0)}`, `игроки ${M(state.validation.cost || 0)} + банк`, '')}
+        ${kpi('Свободные трансферы', String(state.squad.free_transfers ?? 1), `штраф ${N(state.settings.hit_cost, 0)} за каждый сверх`, 'cyan')}
+        ${kpi('Потенциал рекомендаций', gain === null ? '—' : S(gain, 1), quick ? `за ${N(quick.effective_games, 1)} приведённых тура` : '', 'amber')}
+      </div>`;
+
+    const recs = quick && quick.transfers && quick.transfers.length
+      ? quick.transfers.slice(0, 4).map((t, i) => `
+        <div class="list-item">
+          <div class="rank">${i + 1}</div>
+          <div class="grow" style="min-width:0">
+            <div class="li-name">${E(t.out ? t.out.name : '—')} <span class="muted">→</span> ${E(t.in.name)}</div>
+            <div class="li-sub">${E(t.in.club)} · ${M(t.in.cost)} · прогноз ${N(t.in.ep, 1)}</div>
+          </div>
+          <div class="li-value ${UI.cls(t.gain)}">${S(t.gain, 1)}</div>
+        </div>`).join('')
+      : '<div class="empty-state">Трансферы не требуются — состав уже близок к оптимуму.</div>';
+
+    const leaders = [...state.players].sort((a, b) => b.ep_next - a.ep_next).slice(0, 6).map((p, i) => `
+      <div class="list-item" data-act="player-open" data-id="${p.player_id}" style="cursor:pointer">
+        <div class="rank">${i + 1}</div>${UI.avatar(p.position_name)}
+        <div class="grow" style="min-width:0"><div class="li-name">${E(p.player_name)}</div>
+          <div class="li-sub">${E(p.club_name)} · ${M(p.now_cost)}</div></div>
+        <div class="li-value pos">${N(p.ep_next, 1)}</div>
+      </div>`).join('');
+
+    const diffHtml = state.diff ? `
+      <div class="list-item"><div class="grow"><div class="li-name">Изменений цены</div><div class="li-sub">с прошлой загрузки</div></div><div class="li-value warn">${state.diff.price_changes}</div></div>
+      <div class="list-item"><div class="grow"><div class="li-name">Прибавили очков</div><div class="li-sub">игроков в общей базе</div></div><div class="li-value pos">${state.diff.players_gained_points}</div></div>
+      <div class="list-item"><div class="grow"><div class="li-name">Новых игроков</div><div class="li-sub">в последнем файле</div></div><div class="li-value">${state.diff.arrivals.length}</div></div>
+      <div class="list-item"><div class="grow"><div class="li-name">Обновлений по травмам</div><div class="li-sub">из поля news</div></div><div class="li-value">${state.diff.news_changes.length}</div></div>
+    ` : '<div class="empty-state">Загрузите второй CSV, чтобы увидеть изменения за неделю.</div>';
+
+    return `
+      ${demo ? `<div class="alert alert-info"><b>Демонстрационный состав.</b> Это автоматически собранный пример, а не ваша команда. Откройте «Мой состав» и замените игроков на своих — рекомендации пересчитаются.
+        <div class="row" style="margin-top:10px"><button class="btn btn-sm btn-primary" data-act="goto" data-page="squad">Настроить состав</button><button class="btn btn-sm btn-ghost" data-act="dismiss-demo">Скрыть баннер</button></div></div>` : ''}
+      ${!state.validation.valid ? `<div class="alert alert-warn"><b>Состав заполнен не полностью.</b> ${E((state.validation.errors || []).join(' '))}</div>` : ''}
+      ${kpis}
+      <div class="split" style="margin-top:16px">
+        <div class="card">
+          <div class="card-head"><div><h2>${lineup && lineup.mode === 'wildcard' ? 'Оптимальный состав (пример)' : 'Ваш стартовый состав'}</h2>
+            <div class="sub">Лучшие 11 игроков и капитан · прогноз на следующий тур</div></div>
+            <span class="badge badge-green">${E(lineup ? lineup.formation : '—')}</span></div>
+          ${lineup ? UI.pitchHTML(lineup.players, { formation: lineup.formation, clickable: true })
+            : '<div class="empty-state">Расчёт состава… Заполните «Мой состав».</div>'}
+        </div>
+        <div>
+          <div class="card">
+            <div class="card-head"><div><h2>Что сделать сейчас</h2><div class="sub">Трансферы с учётом штрафов</div></div>
+              ${quick ? `<span class="badge ${quick.num_transfers ? 'badge-purple' : 'badge-green'}">${quick.num_transfers} трансферов</span>` : ''}</div>
+            ${recs}
+            <button class="btn btn-primary" style="width:100%;margin-top:16px" data-act="goto" data-page="recommend">Все рекомендации ${UI.icon('arrow', 15)}</button>
+          </div>
+          <div class="card" style="margin-top:16px">
+            <div class="card-head"><h3>Как считается прогноз</h3></div>
+            <div class="formula">
+              <code>Очки = 0.45 · xG/xA модель + 0.35 · форма + 0.20 · очки/тур</code><br/>
+              Модель применяет реальные правила FPL к ожидаемым голам, ассистам и сухим матчам, учитывает травмы, ротацию и сложность календаря. Итог maximизирует точный MILP-решатель.
+            </div>
+            <button class="btn btn-ghost btn-sm" style="margin-top:12px" data-act="goto" data-page="settings">Изменить веса модели</button>
+          </div>
+        </div>
+      </div>
+      <div class="grid grid-3" style="margin-top:16px">
+        <div class="card"><div class="card-head"><h3>Лидеры прогноза</h3><span class="badge badge-grey">Топ-6</span></div>${leaders}</div>
+        <div class="card"><div class="card-head"><h3>Изменения недели</h3><span class="badge badge-grey">${state.snapshots.length} загрузок</span></div>${diffHtml}
+          <button class="btn btn-ghost btn-sm" style="margin-top:12px;width:100%" data-act="goto" data-page="data">История загрузок</button></div>
+        <div class="card"><div class="card-head"><h3>Параметры данных</h3></div>
+          <div class="stat-grid">
+            <div class="stat-box"><span>Игроков</span><strong>${state.players.length}</strong></div>
+            <div class="stat-box"><span>Клубов</span><strong>${state.clubs.length}</strong></div>
+            <div class="stat-box"><span>Туров</span><strong>${state.modelMeta.games_played || '—'}</strong></div>
+            <div class="stat-box"><span>Загрузок</span><strong>${state.snapshots.length}</strong></div>
+            <div class="stat-box"><span>Горизонт</span><strong>${state.settings.horizon || 'balanced'}</strong></div>
+            <div class="stat-box"><span>Бюджет</span><strong>${M(state.settings.wildcard_budget)}</strong></div>
+          </div>
+          <div class="divider"></div>
+          <div class="small muted">Активный файл: <b>${E((state.data.snapshot || {}).filename || '—')}</b><br/>
+          Обновлён: ${E(((state.data.snapshot || {}).extracted_at || '').slice(0, 16).replace('T', ' '))}</div>
+        </div>
+      </div>`;
+  }
+
+  function kpi(label, value, sub, tone = '') {
+    return `<div class="card kpi ${tone}"><div class="kpi-label">${E(label)}</div><div class="kpi-value">${value}</div><div class="kpi-sub">${E(sub)}</div></div>`;
+  }
+
+  function noDataCard() {
+    return `<div class="card"><div class="empty-state"><div class="big">📊</div><b>Данных пока нет</b><br/>Загрузите CSV со статистикой игроков, чтобы построить команду.</div>
+      <div style="text-align:center"><button class="btn btn-primary" data-act="upload-open">Загрузить CSV</button></div></div>`;
+  }
+
+  // --------------------------------------------------------------- recommend
+  function renderRecommend() {
+    if (!state.players.length) return noDataCard();
+    const modes = [['transfers', 'Трансферы'], ['wildcard', 'Wildcard'], ['lineup', 'Только состав']];
+    const horizons = (state.data.horizons || []).map(h => [h.code, h.label]);
+    const r = state.result;
+    return `
+      <div class="card">
+        <div class="card-head"><div><h2>Параметры расчёта</h2><div class="sub">Точная оптимизация с ограничениями FPL: 15 игроков, 11 в основе, максимум 3 из клуба, бюджет и штрафы</div></div>
+          <span class="badge badge-purple">MILP · HiGHS</span></div>
+        <div class="grid grid-2" style="gap:18px">
+          <div>
+            <label class="field">Режим
+              <div class="pill-group" id="mode-pills">${modes.map(([v, l]) => `<button class="pill accent ${state.opt.mode === v ? 'active' : ''}" data-act="opt-mode" data-value="${v}">${l}</button>`).join('')}</div>
+            </label>
+            <label class="field" style="margin-top:14px">Горизонт прогноза
+              <div class="pill-group" id="horizon-pills">${horizons.map(([v, l]) => `<button class="pill ${state.opt.horizon === v ? 'active' : ''}" data-act="opt-horizon" data-value="${v}">${E(l)}</button>`).join('')}</div>
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="field">Свободных трансферов<input type="number" id="opt-ft" min="0" max="5" step="1" value="${state.squad.free_transfers ?? 1}" /></label>
+            <label class="field">Макс. трансферов<input type="number" id="opt-max" min="0" max="15" step="1" value="${state.settings.max_transfers ?? 5}" /></label>
+            <label class="field">Деньги в банке, m<input type="number" id="opt-bank" min="0" max="50" step="0.1" value="${N(state.squad.bank ?? 0, 1)}" /></label>
+          </div>
+        </div>
+        <div class="row wrap" style="margin-top:18px">
+          <button class="btn btn-primary" id="run-optimize" data-act="run-optimize">${UI.icon('spark', 15)} Рассчитать</button>
+          <button class="btn btn-ghost" data-act="compare-horizons">${UI.icon('chart', 15)} Сравнить горизонты</button>
+          <button class="btn btn-ghost" data-act="model-info">${UI.icon('info', 15)} Как это считается</button>
+        </div>
+      </div>
+      ${r && r.status === 'infeasible' ? `<div class="alert alert-error" style="margin-top:16px"><b>Решение не найдено.</b> ${E(r.message)} <div class="tiny">${E(r.details || '')}</div></div>` : ''}
+      ${r && r.status === 'optimal' ? resultHtml(r) : `<div class="card" style="margin-top:16px"><div class="empty-state">Задайте параметры и нажмите «Рассчитать».</div></div>`}
+      ${state.compare ? compareHtml(state.compare) : ''}`;
+  }
+
+  function resultHtml(r) {
+    const notes = r.notes && r.notes.length ? `<div class="alert alert-warn" style="margin-top:16px">${r.notes.map(E).join('<br/>')}</div>` : '';
+    const transfers = r.transfers && r.transfers.length ? r.transfers.map(t => `
+      <div class="transfer">
+        <div class="t-side">
+          <div class="t-name">${E(t.out ? t.out.name : 'Свободный слот')}</div>
+          <div class="t-meta">${E(t.out ? t.out.club : '—')} · ${M(t.out ? t.out.cost : 0)} · ${UI.posShort(t.position)}</div>
+          ${t.out && t.out.news ? `<div class="t-meta warn">${E(String(t.out.news).slice(0, 60))}</div>` : ''}
+        </div>
+        <div class="t-arrow">${UI.icon('arrow', 18)}</div>
+        <div class="t-side">
+          <div class="t-name">${E(t.in.name)} <span class="badge badge-green" style="margin-left:4px">IN</span></div>
+          <div class="t-meta">${E(t.in.club)} · ${M(t.in.cost)} · форма ${N(t.in.form, 1)} · xG ${N(t.in.xg90, 2)}</div>
+          <div class="mini-tags">${(t.in.tags || []).slice(0, 3).map(tag => `<span class="tag">${E(tag)}</span>`).join('')}</div>
+        </div>
+        <div class="t-gain"><strong class="${UI.cls(t.gain)}">${S(t.gain, 1)}</strong><span>очков за горизонт</span>
+          <div class="tiny ${UI.cls(-t.cost_delta)}">${S(t.cost_delta, 1)}m</div></div>
+      </div>`).join('') : '<div class="empty-state">Оптимизатор не предлагает трансферов: текущий состав уже лучший в рамках правил.</div>';
+
+    return `${notes}
+      <div class="grid grid-4" style="margin-top:16px">
+        ${kpi('Прогноз команды', N(r.projected_points, 1), `≈ ${N(r.projected_per_gw, 1)} очков за тур · ${E(r.horizon_label)}`, 'green')}
+        ${kpi('Прирост к текущему', r.gain === null ? '—' : S(r.gain, 1), r.baseline_points !== null ? `было ${N(r.baseline_points, 1)} очков` : '', r.gain > 0 ? '' : 'amber')}
+        ${kpi('Трансферы / штрафы', `${r.num_transfers} / ${r.hits}`, `−${N(r.hit_cost, 0)} очков за hits`, 'cyan')}
+        ${kpi('Остаток бюджета', M(Math.max(0, r.budget_left)), `состав ${M(r.squad_cost)} · схема ${E(r.formation)}`, 'amber')}
+      </div>
+      <div class="card" style="margin-top:16px">
+        <div class="card-head"><div><h2>Рекомендуемые трансферы</h2><div class="sub">Пары «продать → купить» с ожидаемым приростом очков</div></div>
+          <span class="badge badge-grey">${r.transfers.length}</span></div>
+        ${transfers}
+        <div class="row wrap" style="margin-top:18px">
+          <button class="btn btn-green" data-act="apply-result">${UI.icon('check', 15)} Применить состав</button>
+          <button class="btn btn-ghost" data-act="export-result">${UI.icon('download', 15)} Скачать CSV</button>
+          <button class="btn btn-ghost" data-act="copy-result">Скопировать список</button>
+        </div>
+      </div>
+      <div class="card" style="margin-top:16px">
+        <div class="card-head"><div><h2>Оптимальный состав</h2><div class="sub">Капитан даёт двойные очки · NEW — новые игроки</div></div>
+          <div class="row"><span class="badge badge-purple">${E(r.formation)}</span><span class="badge badge-green">${E(r.horizon_label)}</span></div></div>
+        ${UI.pitchHTML(r.players, { formation: r.formation, clickable: true })}
+      </div>`;
+  }
+
+  function compareHtml(rows) {
+    return `<div class="card" style="margin-top:16px">
+      <div class="card-head"><div><h2>Сравнение горизонтов</h2><div class="sub">Один и тот же состав, разные цели оптимизации</div></div>
+        <button class="icon-btn" data-act="hide-compare" title="Скрыть">${UI.icon('close', 14)}</button></div>
+      <div class="table-wrap"><table><thead><tr><th>Горизонт</th><th>Прогноз</th><th>Трансферы</th><th>Штрафы</th><th>Состав</th><th>Капитан</th></tr></thead><tbody>
+      ${rows.map(row => `<tr><td><b>${E(row.label)}</b><div class="li-sub">${N(row.effective_games, 2)} приведённых тура</div></td>
+        <td class="pos">${N(row.projected_points, 1)}</td><td>${row.num_transfers}</td><td>${row.hits}</td>
+        <td class="small">${E(row.formation)} · ${M(row.squad_cost)}</td>
+        <td>${E((state.byId[row.captain_id] || {}).player_name || row.captain_id)}</td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="small muted" style="margin-top:12px">Короткий горизонт чаще советует оставить состав: штраф в ${N(state.settings.hit_cost, 0)} очка сложнее отбить за один тур. Длинный горизонт окупает трансферы за счёт дистанции.</div>
+    </div>`;
+  }
+
+  async function compareHorizons() {
+    try {
+      UI.toast('Считаем три сценария…');
+      const codes = (state.data.horizons || []).map(h => h.code);
+      const results = await Promise.all(codes.map(code => api.optimize({
+        mode: state.opt.mode, horizon: code,
+        free_transfers: Number(elValue('opt-ft', state.squad.free_transfers ?? 1)),
+        max_transfers: Number(elValue('opt-max', state.settings.max_transfers ?? 5)),
+        bank: Number(elValue('opt-bank', state.squad.bank ?? 0)),
+      })));
+      state.compare = results.map((r, i) => ({ ...r, label: codes[i] === 'next' ? 'Следующий тур' : codes[i] === 'balanced' ? 'Баланс (3 тура)' : 'Дистанция (6 туров)' }))
+        .filter(r => r.status === 'optimal');
+      render();
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  // ----------------------------------------------------------------- players
+  function renderPlayers() {
+    if (!state.players.length) return noDataCard();
+    const f = state.filters;
+    const epField = f.epField;
+    let list = state.players.filter(p => {
+      if (f.search && !`${p.player_name} ${p.club_name}`.toLowerCase().includes(f.search.toLowerCase())) return false;
+      if (f.position && p.position_name !== f.position) return false;
+      if (f.club && p.club_name !== f.club) return false;
+      if (f.minMinutes && p.minutes < f.minMinutes) return false;
+      if (f.onlyFit && (p.news || p.availability < 0.7)) return false;
+      return true;
+    });
+    const dir = f.dir;
+    list.sort((a, b) => {
+      let av = a[f.sort], bv = b[f.sort];
+      if (typeof av === 'string') return dir * av.localeCompare(bv);
+      return dir * ((Number(av) || 0) - (Number(bv) || 0));
+    });
+    const pages = Math.max(1, Math.ceil(list.length / f.perPage));
+    if (f.page > pages) f.page = pages;
+    const shown = list.slice((f.page - 1) * f.perPage, f.page * f.perPage);
+    const inSquad = new Set((state.squad.player_ids || []).map(Number));
+    const locked = new Set((state.settings.locked || []).map(Number));
+    const banned = new Set((state.settings.banned || []).map(Number));
+
+    const columns = [
+      ['player_name', 'Игрок'], ['position_name', 'Поз'], ['club_name', 'Клуб'],
+      ['now_cost', 'Цена'], [epField, 'Прогноз'], ['form', 'Форма'],
+      ['xg90', 'xG/90'], ['xa90', 'xA/90'], ['xgc90', 'xGC/90'],
+      ['minutes', 'Мин'], ['selected_by_percent', 'Влад.%'], ['cost_change_event', 'Δ цены'],
+    ];
+    const head = columns.map(([key, label]) => `<th class="sortable ${key === 'now_cost' || key === epField || key === 'form' || key === 'xg90' || key === 'xa90' || key === 'minutes' || key === 'selected_by_percent' ? 'num' : ''}" data-act="sort" data-col="${key}">${label}${f.sort === key ? (dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('');
+
+    const body = shown.map(p => `<tr class="clickable" data-act="player-open" data-id="${p.player_id}">
+      <td><div class="pname">${E(p.player_name)}</div>${p.news ? `<div class="li-sub warn">${E(String(p.news).slice(0, 42))}</div>` : ''}</td>
+      <td><span class="badge badge-grey">${UI.posShort(p.position_name)}</span></td>
+      <td class="pclub">${E(p.club_name)}</td>
+      <td class="num">${N(p.now_cost, 1)}</td>
+      <td class="num pos"><b>${N(p[epField], 2)}</b></td>
+      <td class="num">${N(p.form, 1)}</td>
+      <td class="num">${N(p.xg90, 2)}</td>
+      <td class="num">${N(p.xa90, 2)}</td>
+      <td class="num">${N(p.xgc90, 2)}</td>
+      <td class="num muted">${p.minutes}</td>
+      <td class="num">${N(p.selected_by_percent, 1)}</td>
+      <td class="num ${UI.cls(p.cost_change_event)}">${S(p.cost_change_event, 1)}</td>
+      <td><button class="btn btn-sm ${inSquad.has(Number(p.player_id)) ? 'btn-ghost' : 'btn-primary'}" data-act="toggle-squad" data-id="${p.player_id}">
+        ${inSquad.has(Number(p.player_id)) ? '− убрать' : '+ в состав'}</button></td>
+    </tr>`).join('');
+
+    return `<div class="card">
+      <div class="card-head"><div><h2>База игроков</h2><div class="sub">Найдено ${list.length} из ${state.players.length} · прогноз в очках за тур</div></div>
+        <select id="ep-field" data-change="ep-field" style="width:230px">
+          <option value="ep_next" ${epField === 'ep_next' ? 'selected' : ''}>Прогноз: следующий тур</option>
+          <option value="ep_balanced" ${epField === 'ep_balanced' ? 'selected' : ''}>Прогноз: баланс</option>
+          <option value="ep_season" ${epField === 'ep_season' ? 'selected' : ''}>Прогноз: дистанция</option>
+        </select></div>
+      <div class="row wrap" style="gap:10px;margin-bottom:14px">
+        <div style="width:230px;position:relative"><input type="search" id="player-search" placeholder="Поиск игрока…" value="${E(f.search)}" data-change="search" /></div>
+        <div class="pill-group">${['', ...UI.POS_ORDER].map(pos => `<button class="pill ${f.position === pos ? 'active' : ''}" data-act="filter-pos" data-value="${pos}">${pos ? UI.posShort(pos) : 'Все'}</button>`).join('')}</div>
+        <select data-change="club" style="width:170px"><option value="">Все клубы</option>${state.clubs.map(c => `<option value="${E(c)}" ${f.club === c ? 'selected' : ''}>${E(c)}</option>`).join('')}</select>
+        <select data-change="min-minutes" style="width:170px"><option value="0">Любые минуты</option>
+          <option value="180" ${f.minMinutes == 180 ? 'selected' : ''}>от 180 минут</option>
+          <option value="450" ${f.minMinutes == 450 ? 'selected' : ''}>от 450 минут</option></select>
+        <label class="switch"><input type="checkbox" data-change="only-fit" ${f.onlyFit ? 'checked' : ''}/> Без травм</label>
+        ${locked.size || banned.size ? `<span class="badge badge-purple">заблок.: ${locked.size} · искл.: ${banned.size}</span>` : ''}
+      </div>
+      <div class="table-wrap"><table><thead><tr>${head}<th></th></tr></thead><tbody>${body || '<tr><td colspan="13" class="empty-state">Ничего не найдено</td></tr>'}</tbody></table></div>
+      <div class="row spread" style="margin-top:14px">
+        <div class="small muted">Страница ${f.page} из ${pages}</div>
+        <div class="row"><button class="btn btn-sm btn-ghost" data-act="page" data-value="${f.page - 1}" ${f.page <= 1 ? 'disabled' : ''}>←</button>
+          <button class="btn btn-sm btn-ghost" data-act="page" data-value="${f.page + 1}" ${f.page >= pages ? 'disabled' : ''}>→</button></div>
+      </div>
+    </div>`;
+  }
+
+  async function openPlayer(id) {
+    try {
+      const data = await api.playerDetail(Number(id));
+      const p = data.player;
+      const breakdown = Object.entries(p.breakdown || {}).map(([label, value]) => ({ label, value }));
+      const inSquad = (state.squad.player_ids || []).map(Number).includes(Number(id));
+      const locked = (state.settings.locked || []).map(Number).includes(Number(id));
+      const banned = (state.settings.banned || []).map(Number).includes(Number(id));
+      UI.modal({
+        drawer: true,
+        title: E(p.player_name),
+        subtitle: `${E(p.club_name)} · ${UI.posLabel(p.position_name)} · ${M(p.now_cost)}`,
+        body: `
+          <div class="grid grid-3" style="gap:9px">
+            <div class="card kpi green" style="padding:12px"><div class="kpi-label">Следующий тур</div><div class="kpi-value" style="font-size:21px">${N(p.ep_next, 2)}</div></div>
+            <div class="card kpi" style="padding:12px"><div class="kpi-label">Дистанция</div><div class="kpi-value" style="font-size:21px">${N(p.ep_season, 2)}</div></div>
+            <div class="card kpi cyan" style="padding:12px"><div class="kpi-label">Очки/цена</div><div class="kpi-value" style="font-size:21px">${N(p.value_next, 2)}</div></div>
+          </div>
+          ${p.news ? `<div class="alert alert-warn" style="margin-top:14px">${E(p.news)}</div>` : ''}
+          <div class="section-title">Из чего складывается прогноз</div>
+          ${UI.barRows(breakdown)}
+          <div class="section-title">Ключевая статистика</div>
+          <div class="stat-grid">
+            <div class="stat-box"><span>Матчей в основе</span><strong>${p.starts}</strong></div>
+            <div class="stat-box"><span>Минут</span><strong>${p.minutes}</strong></div>
+            <div class="stat-box"><span>Очков всего</span><strong>${p.total_points}</strong></div>
+            <div class="stat-box"><span>Форма</span><strong>${N(p.form, 1)}</strong></div>
+            <div class="stat-box"><span>xG / xA</span><strong>${N(p.expected_goals, 1)} / ${N(p.expected_assists, 1)}</strong></div>
+            <div class="stat-box"><span>xGC/90</span><strong>${N(p.xgc90, 2)}</strong></div>
+            <div class="stat-box"><span>Готовность</span><strong>${Math.round(p.availability * 100)}%</strong></div>
+            <div class="stat-box"><span>Владение</span><strong>${N(p.selected_by_percent, 1)}%</strong></div>
+            <div class="stat-box"><span>FDR клуба</span><strong>${N(p.fdr, 0)}</strong></div>
+          </div>
+          <div class="section-title">История загрузок · форма</div>
+          ${UI.sparkline(data.history.map(h => h.form), data.history.map(h => h.label), '#00e08a')}
+          <div class="section-title">Цена</div>
+          ${UI.sparkline(data.history.map(h => h.cost), data.history.map(h => h.label), '#a17bff')}
+          <div class="row wrap" style="margin-top:18px">
+            <button class="btn ${inSquad ? 'btn-ghost' : 'btn-primary'}" data-act="toggle-squad" data-id="${p.player_id}">${inSquad ? 'Убрать из состава' : 'Добавить в состав'}</button>
+            <button class="btn ${locked ? 'btn-primary' : 'btn-ghost'}" data-act="toggle-lock" data-id="${p.player_id}">${UI.icon('lock', 14)} ${locked ? 'Не блокировать' : 'Не продавать'}</button>
+            <button class="btn ${banned ? 'btn-danger' : 'btn-ghost'}" data-act="toggle-ban" data-id="${p.player_id}">${banned ? 'Вернуть' : 'Исключить'}</button>
+          </div>`,
+      });
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  // ------------------------------------------------------------------- squad
+  function renderSquad() {
+    if (!state.players.length) return noDataCard();
+    const v = state.validation;
+    const ids = (state.squad.player_ids || []).map(Number);
+    const captain = Number(state.squad.captain_id);
+    const vice = Number(state.squad.vice_id);
+    const locked = (state.settings.locked || []).map(Number);
+    const groups = UI.POS_ORDER.map(pos => {
+      const players = ids.map(id => state.byId[id]).filter(p => p && p.position_name === pos);
+      const quota = (state.data.positions.find(x => x.code === pos) || {}).quota || 0;
+      const slots = players.map(p => `
+        <div class="slot filled">
+          <div class="slot-body">
+            ${UI.avatar(pos)}
+            <div class="grow" style="min-width:0;cursor:pointer" data-act="player-open" data-id="${p.player_id}">
+              <div class="li-name">${E(p.player_name)}</div>
+              <div class="li-sub">${E(p.club_name)} · ${M(p.now_cost)} · <span class="pos">${N(p.ep_balanced, 1)}</span></div>
+            </div>
+          </div>
+          <div class="slot-actions">
+            <button title="Капитан" class="${captain === Number(p.player_id) ? 'on' : ''}" data-act="set-captain" data-id="${p.player_id}">К</button>
+            <button title="Вице-капитан" class="${vice === Number(p.player_id) ? 'on' : ''}" data-act="set-vice" data-id="${p.player_id}">В</button>
+            <button title="Не продавать" class="${locked.includes(Number(p.player_id)) ? 'on' : ''}" data-act="toggle-lock" data-id="${p.player_id}">${UI.icon('lock', 12)}</button>
+            <button title="Убрать" data-act="remove-from-squad" data-id="${p.player_id}">×</button>
+          </div>
+        </div>`).join('');
+      const empty = Array.from({ length: Math.max(0, quota - players.length) }, () =>
+        `<div class="slot empty" data-act="slot-add" data-pos="${pos}">+ добавить ${UI.posShort(pos)}</div>`).join('');
+      return `<div class="squad-group">
+        <div class="squad-group-head"><h3>${UI.posLabel(pos)}</h3>
+          <div class="quota-bar ${players.length > quota ? 'over' : ''}"><i style="width:${Math.min(100, players.length / Math.max(quota, 1) * 100)}%"></i></div>
+          <span class="small muted">${players.length} / ${quota}</span></div>
+        <div class="slot-grid">${slots}${empty}</div></div>`;
+    }).join('');
+
+    const clubCounts = {};
+    ids.forEach(id => { const p = state.byId[id]; if (p) clubCounts[p.club_name] = (clubCounts[p.club_name] || 0) + 1; });
+    const overClubs = Object.entries(clubCounts).filter(([, c]) => c > (state.settings.max_per_club || 3));
+
+    return `
+      ${state.squad.is_demo ? '<div class="alert alert-info">Сейчас показан <b>демонстрационный состав</b>. Замените игроков на своих — это основа для всех рекомендаций.</div>' : ''}
+      ${v.errors && v.errors.length ? `<div class="alert alert-error"><b>Состав не проходит проверку FPL:</b><ul>${v.errors.map(e => `<li>${E(e)}</li>`).join('')}</ul></div>` : '<div class="alert alert-success">✓ Состав корректен: лимиты позиций, клубов и бюджета соблюдены.</div>'}
+      ${state.missing.length ? `<div class="alert alert-warn">${state.missing.length} игрок(ов) из состава нет в последнем CSV: ${state.missing.map(m => E(m.name)).join(', ')}. Они будут считаться проданными при расчёте.</div>` : ''}
+      <div class="card">
+        <div class="card-head"><div><h2>Параметры команды</h2><div class="sub">Изменения сохраняются сразу</div></div>
+          <span class="badge ${v.valid ? 'badge-green' : 'badge-red'}">${v.valid ? 'готов к расчёту' : 'есть ошибки'}</span></div>
+        <div class="form-row">
+          <label class="field">Деньги в банке, m<input type="number" id="squad-bank" min="0" max="50" step="0.1" value="${N(state.squad.bank || 0, 1)}" data-change="squad-bank"/></label>
+          <label class="field">Свободные трансферы<input type="number" id="squad-ft" min="0" max="5" step="1" value="${state.squad.free_transfers ?? 1}" data-change="squad-ft"/></label>
+          <label class="field">Стоимость состава <input type="text" value="${M(v.cost || 0)}" disabled /></label>
+          <label class="field">Общая ценность <input type="text" value="${M(v.team_value || 0)}" disabled /></label>
+        </div>
+        <div class="row wrap" style="margin-top:14px">
+          <button class="btn btn-primary" data-act="squad-save">${UI.icon('check', 15)} Сохранить</button>
+          <button class="btn btn-ghost" data-act="squad-demo">Сгенерировать демо</button>
+          <button class="btn btn-ghost" data-act="squad-clear">Очистить</button>
+          <button class="btn btn-ghost" data-act="goto" data-page="players">Найти игрока ${UI.icon('arrow', 14)}</button>
+        </div>
+        ${overClubs.length ? `<div class="alert alert-error" style="margin-top:14px">Превышен лимит игроков из клуба: ${overClubs.map(([c, n]) => `${E(c)} (${n})`).join(', ')}</div>` : ''}
+      </div>
+      <div class="card" style="margin-top:16px">
+        <div class="card-head"><div><h2>Состав из 15 игроков</h2><div class="sub">«К» — капитан, «В» — вице-капитан, замок — не продавать при оптимизации</div></div>
+          <div class="row"><span class="badge badge-grey">${ids.length} / 15</span><span class="badge badge-purple">${Object.keys(clubCounts).length} клубов</span></div></div>
+        ${groups}
+      </div>`;
+  }
+
+  async function saveSquadPatch(patch, { silent = false } = {}) {
+    Object.assign(state.squad, patch);
+    try {
+      const res = await api.saveSquad(state.squad);
+      state.squad = res.squad;
+      state.validation = res.validation;
+      if (!silent) UI.toast('Состав сохранён');
+      state.result = null; state.lineup = null; state.quick = null;
+      render();
+      computeDashboard();
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  function openSlotPicker(pos) {
+    const candidates = state.players.filter(p => p.position_name === pos && !(state.squad.player_ids || []).map(Number).includes(Number(p.player_id)))
+      .sort((a, b) => b.ep_balanced - a.ep_balanced).slice(0, 60);
+    UI.modal({
+      wide: true, title: `Добавить: ${UI.posLabel(pos)}`,
+      subtitle: 'Отсортировано по прогнозируемым очкам',
+      body: `<div class="table-wrap" style="max-height:60vh;overflow-y:auto"><table><thead><tr><th>Игрок</th><th>Клуб</th><th class="num">Цена</th><th class="num">Прогноз</th><th class="num">Форма</th><th></th></tr></thead><tbody>
+        ${candidates.map(p => `<tr><td class="pname">${E(p.player_name)}</td><td class="pclub">${E(p.club_name)}</td><td class="num">${M(p.now_cost)}</td>
+          <td class="num pos">${N(p.ep_balanced, 2)}</td><td class="num">${N(p.form, 1)}</td>
+          <td><button class="btn btn-sm btn-primary" data-act="add-to-squad" data-id="${p.player_id}">+</button></td></tr>`).join('')}
+      </tbody></table></div>`,
+    });
+  }
+
+  // -------------------------------------------------------------------- data
+  function renderData() {
+    const snaps = state.snapshots;
+    const d = state.diff || (state.uploadResult && state.uploadResult.diff);
+    const warnings = (state.data.snapshot || {}).warnings || [];
+    const activeId = (state.data.snapshot || {}).id;
+    return `<div class="split">
+      <div class="card">
+        <div class="card-head"><div><h2>Загрузить обновлённую статистику</h2><div class="sub">Тот же формат CSV, что и в первом файле. Новая загрузка становится активной автоматически.</div></div>
+          <span class="badge badge-green">${snaps.length} загрузок</span></div>
+        <div class="dropzone" id="dropzone" data-act="upload-open">
+          <div class="dz-icon">${UI.icon('upload', 22)}</div>
+          <div class="dz-title">Перетащите CSV сюда или нажмите для выбора</div>
+          <div class="dz-sub">Поддерживаются экспорты FPL: player_id, player_name, club_name, position_name, now_cost и статистика</div>
+        </div>
+        ${state.uploadResult ? `<div class="alert alert-success" style="margin-top:14px"><b>Файл загружен.</b> Игроков: ${state.uploadResult.players.length}. ${(state.uploadResult.warnings || []).join(' ')}</div>` : ''}
+        <div class="section-title">История загрузок</div>
+        <div class="table-wrap"><table><thead><tr><th>Файл</th><th>Данные от</th><th>Загружен</th><th class="num">Игроков</th><th></th></tr></thead><tbody>
+          ${snaps.map(s => `<tr>
+            <td><span class="pname">${E(s.filename)}</span> ${s.id === activeId ? '<span class="badge badge-green">активная</span>' : ''}</td>
+            <td class="pclub">${E((s.extracted_at || '—').slice(0, 16).replace('T', ' '))}</td>
+            <td class="pclub">${E(s.uploaded_at.slice(0, 16).replace('T', ' '))}</td>
+            <td class="num">${s.player_count}</td>
+            <td><div class="row" style="justify-content:flex-end">
+              ${s.id === activeId ? '' : `<button class="btn btn-sm btn-ghost" data-act="snap-activate" data-id="${s.id}">Активировать</button>`}
+              <button class="icon-btn" style="width:26px;height:26px" data-act="snap-delete" data-id="${s.id}" title="Удалить">${UI.icon('trash', 13)}</button>
+            </div></td></tr>`).join('')}
+        </tbody></table></div>
+        ${warnings.length ? `<div class="section-title">Замечания к активному файлу</div><div class="alert alert-warn">${warnings.map(E).join('<br/>')}</div>` : ''}
+      </div>
+      <div>
+        <div class="card">
+          <div class="card-head"><div><h2>Что изменилось за неделю</h2><div class="sub">Сравнение двух последних загрузок</div></div>
+            ${snaps.length > 1 ? `<select data-change="diff-select" style="width:100%">${diffOptions(snaps)}</select>` : ''}</div>
+          ${d ? diffBody(d) : '<div class="empty-state">Загрузите второй файл, чтобы увидеть динамику цен, формы и очков.</div>'}
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="card-head"><h3>Схема данных</h3></div>
+          <div class="small muted">Обязательные колонки: <code>player_id, player_name, club_name, position_name, now_cost</code>.<br/>
+          Остальные ${Math.max(0, ((state.data.snapshot || {}).columns || []).length - 5)} колонок необязательны — при отсутствии модель использует доступные метрики и предупредит вас.</div>
+          <div class="divider"></div>
+          <div class="stat-grid">
+            <div class="stat-box"><span>Колонок</span><strong>${((state.data.snapshot || {}).columns || []).length}</strong></div>
+            <div class="stat-box"><span>Клубов</span><strong>${state.clubs.length}</strong></div>
+            <div class="stat-box"><span>Туров</span><strong>${state.modelMeta.games_played || '—'}</strong></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function diffOptions(snaps) {
+    if (snaps.length < 2) return '';
+    return `<option value="${snaps[1].id}|${snaps[0].id}">${E(snaps[1].filename)} → ${E(snaps[0].filename)}</option>` +
+      snaps.slice(2).map(s => `<option value="${s.id}|${snaps[0].id}">${E(s.filename)} → ${E(snaps[0].filename)}</option>`).join('');
+  }
+
+  function diffBody(d) {
+    const list = (items, field, unit = '') => items.slice(0, 6).map((p, i) => `
+      <div class="list-item" style="cursor:pointer" data-act="player-open" data-id="${p.player_id}">
+        <div class="rank">${i + 1}</div>${UI.avatar(p.position || 'MID')}
+        <div class="grow" style="min-width:0"><div class="li-name">${E(p.name)}</div><div class="li-sub">${E(p.club || '')} · ${M(p.now_cost)}</div></div>
+        <div class="li-value ${UI.cls(p[field])}">${S(p[field], 2)}${unit}</div>
+      </div>`).join('') || '<div class="empty-state tiny">Нет изменений</div>';
+    return `<div class="row spread tiny muted" style="margin-bottom:8px"><span>Подорожали</span><span>Подешевели</span></div>
+      <div class="grid grid-2" style="gap:10px"><div>${list(d.price_up, 'price', 'm')}</div><div>${list(d.price_down, 'price', 'm')}</div></div>
+      <div class="divider"></div>
+      <div class="row spread tiny muted" style="margin-bottom:8px"><span>Форма выросла</span><span>Приток трансферов</span></div>
+      <div class="grid grid-2" style="gap:10px"><div>${list(d.form_up, 'form')}</div><div>${list(d.net_transfers, 'transfers_in')}</div></div>
+      ${d.news_changes && d.news_changes.length ? `<div class="section-title">Новости по игрокам</div>
+        ${d.news_changes.slice(0, 6).map(n => `<div class="list-item"><div class="grow"><div class="li-name">${E(n.name)}</div>
+          <div class="li-sub">${E(String(n.old_news).slice(0, 42))} → ${E(String(n.new_news).slice(0, 42))}</div></div></div>`).join('')}` : ''}
+      ${d.arrivals.length || d.departures.length ? `<div class="section-title">Новые и ушедшие</div>
+        <div class="small muted">Новых: ${d.arrivals.length} · ушло из выгрузки: ${d.departures.length}</div>` : ''}`;
+  }
+
+  async function handleUpload(file) {
+    if (!file) return;
+    UI.toast(`Загружаем ${file.name}…`);
+    try {
+      const res = await api.upload(file);
+      state.uploadResult = res;
+      await loadBootstrap(true);
+      state.uploadResult = res;
+      state.result = null; state.lineup = null; state.quick = null; state.compare = null;
+      if (res.diff) state.diff = res.diff;
+      navigate('data');
+      computeDashboard();
+      UI.toast(`Загружено игроков: ${res.players.length}. Рекомендации пересчитаны.`);
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  // ---------------------------------------------------------------- settings
+  function renderSettings() {
+    const s = state.settings;
+    const ranges = (state.data.defaults || {}).setting_ranges || {};
+    const slider = (key, label, hint = '', step = 0.05) => {
+      const r = ranges[key] || [0, 1];
+      return `<label class="field">${E(label)} <span class="tiny muted">${E(hint)}</span>
+        <div class="range-row"><input type="range" min="${r[0]}" max="${r[1]}" step="${step}" value="${s[key]}" data-change="setting" data-key="${key}"/>
+        <input type="number" min="${r[0]}" max="${r[1]}" step="${step}" value="${s[key]}" data-number="${key}" readonly/></div></label>`;
+    };
+    const number = (key, label, step = 1) => `<label class="field">${E(label)}<input type="number" step="${step}" value="${s[key]}" data-change="setting-num" data-key="${key}"/></label>`;
+    const fdr = state.clubs.map(club => {
+      const value = Number((s.fdr || {})[club] || 3);
+      return `<div class="fdr-item"><div class="grow">${E(club)}</div><div class="fdr-seg">
+        ${[1, 2, 3, 4, 5].map(v => `<button class="${value === v ? 'active' : ''}" data-act="fdr-set" data-club="${E(club)}" data-value="${v}">${v}</button>`).join('')}
+      </div></div>`;
+    }).join('');
+
+    return `<div class="split">
+      <div>
+        <div class="card">
+          <div class="card-head"><div><h2>Модель прогноза: следующий тур</h2><div class="sub">Веса нормализуются до суммы 1. Изменения сразу влияют на рекомендации.</div></div>
+            <span class="badge badge-purple">${N(s.w_model, 2)} / ${N(s.w_form, 2)} / ${N(s.w_season, 2)}</span></div>
+          <div class="grid grid-2" style="gap:18px">
+            ${slider('w_model', 'Статистическая модель (xG/xA/xGC)', 'сильнее — вера в ожидаемые метрики')}
+            ${slider('w_form', 'Форма FPL', 'сильнее — реакция на последние матчи')}
+            ${slider('w_season', 'Очки за тур в сезоне', 'сильнее — стабильность по дистанции')}
+            ${slider('shrink_next', 'Сглаживание малой выборки', 'выше — меньше доверия игрокам с малыми минутами', 0.5)}
+          </div>
+          <div class="section-title">Модель прогноза: дистанция</div>
+          <div class="grid grid-2" style="gap:18px">
+            ${slider('s_model', 'Статистическая модель', '')}
+            ${slider('s_form', 'Форма FPL', '')}
+            ${slider('s_season', 'Очки за тур', '')}
+            ${slider('shrink_season', 'Сглаживание на дистанции', '', 0.5)}
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="card-head"><div><h2>Корректировки</h2><div class="sub">Рынок, риск и скамейка</div></div></div>
+          <div class="grid grid-2" style="gap:18px">
+            ${slider('fdr_strength', 'Влияние сложности календаря (FDR)', '0 — не учитывать, 2 — усилить', 0.1)}
+            ${slider('market_weight', 'Сигнал рынка (transfers in)', 'толпа часто знает о травмах и форме', 0.05)}
+            ${slider('differential_bias', 'Тяга к дифференциалам', '>0 — бонус игрокам с низким владением', 0.1)}
+            ${slider('rotation_penalty', 'Штраф за риск ротации', 'наказывает игроков с 50% шансом выйти', 0.1)}
+            ${slider('bench_weight', 'Вес очков скамейки', 'вероятность автозамены в расчёте', 0.02)}
+            ${slider('discount', 'Дисконтирование будущих туров', '0.9 — каждый следующий тур чуть менее важен', 0.05)}
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <div class="card-head"><h2>Правила менеджера</h2></div>
+          <div class="grid grid-2" style="gap:14px">
+            ${number('hit_cost', 'Штраф за трансфер', 1)}
+            ${number('max_transfers', 'Макс. трансферов', 1)}
+            ${number('wildcard_budget', 'Бюджет с нуля, m', 0.5)}
+            ${number('max_per_club', 'Лимит из клуба', 1)}
+          </div>
+          <div class="divider"></div>
+          <label class="field">Горизонт по умолчанию
+            <select data-change="setting-str" data-key="horizon">${(state.data.horizons || []).map(h => `<option value="${h.code}" ${s.horizon === h.code ? 'selected' : ''}>${E(h.label)}</option>`).join('')}</select>
+          </label>
+          <div class="row wrap" style="margin-top:16px">
+            <button class="btn btn-primary" data-act="settings-reset">Сбросить настройки</button>
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="card-head"><div><h2>Сложность календаря по клубам</h2><div class="sub">1 — лёгкие матчи, 5 — сложные. Влияет на xG, ассисты и сухие матчи.</div></div></div>
+          <div class="fdr-grid">${fdr}</div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="card-head"><h3>Как работает оптимизатор</h3></div>
+          <div class="formula">
+            <b>Прогноз игрока</b><br/>
+            <code>EP = w₁·модель + w₂·форма + w₃·очки/тур</code><br/>
+            Модель = правила FPL, применённые к ожидаемым голам, ассистам, сухим матчам, сейвам, бонусам и оборонительному вкладу. Учитываются травмы из <code>news</code>, доля стартов и сложность календаря.<br/><br/>
+            <b>Что максимизирует решатель</b><br/>
+            <code>Σ EP(11 основы) + EP(капитана) + вес·EP(скамейки) − 4·(платные трансферы)</code><br/>
+            при ограничениях: 2 ВР / 5 ЗЩ / 5 ПЗ / 3 НП, 11 в основе, ≤3 из клуба, бюджет = банк + стоимость проданных игроков, лимит трансферов.<br/><br/>
+            <b>Горизонт.</b> Для «следующий тур» штраф −4 сравнивается с приростом за один тур; для «дистанции» прогноз умножается на приведённое число туров (дисконт ${N(s.discount, 2)}), поэтому трансферы окупаются чаще.
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  let settingsTimer = null;
+  function queueSettings(patch) {
+    Object.assign(state.settings, patch);
+    clearTimeout(settingsTimer);
+    settingsTimer = setTimeout(async () => {
+      try {
+        await api.saveSettings(patch);
+        state.result = null; state.lineup = null; state.quick = null; state.compare = null;
+        // Model weights change every player's projection: refresh the whole dataset.
+        await loadBootstrap();
+        await computeDashboard();
+        UI.toast('Настройки сохранены, прогноз пересчитан');
+      } catch (err) { UI.toast(err.message, 'err'); }
+    }, 450);
+  }
+
+  // ------------------------------------------------------------------ helpers
+  function showModelInfo() {
+    UI.modal({
+      title: 'Как формируются рекомендации', wide: true,
+      subtitle: 'Прозрачная модель + точный решатель',
+      body: `<div class="grid grid-2" style="gap:16px">
+        <div class="card"><div class="card-head"><h3>1. Прогноз очков</h3></div>
+          <div class="small muted" style="line-height:1.75">
+          Для каждого игрока мы восстанавливаем ожидаемые очки по правилам FPL: голы из <b>xG/90</b>, ассисты из <b>xA/90</b>, сухие матчи как <b>exp(−xGC/90)</b>, плюс сейвы, бонусы, defensive contribution, стандарты и штрафы за карточки.<br/><br/>
+          Затем смешиваем с <b>формой</b> и <b>очками за тур</b>, сглаживаем игроков с малым числом минут и учитываем вероятность выйти на поле (травмы из <code>news</code>, доля стартов).<br/><br/>
+          Сложность календаря (FDR) меняет атакующий множитель и вероятность сухого матча.</div></div>
+        <div class="card"><div class="card-head"><h3>2. Оптимизация</h3></div>
+          <div class="small muted" style="line-height:1.75">
+          Решатель <b>HiGHS (MILP)</b> выбирает 15 игроков, 11 в основе и капитана, максимизируя суммарный прогноз за вычетом штрафов за трансферы.<br/><br/>
+          Ограничения: позиции 2/5/5/3, схема от 3-4-3 до 5-4-1, не более ${state.settings.max_per_club || 3} игроков из клуба, бюджет с учётом цены продажи, лимит трансферов и список «не продавать».<br/><br/>
+          Отдельно считается <b>baseline</b> — лучший стартовый состав без трансферов, чтобы показать честный прирост рекомендации.</div></div>
+      </div>
+      <div class="callout" style="margin-top:16px">${UI.icon('info', 18)}<div><b>Важно.</b> В CSV нет календаря матчей, поэтому сложность соперников задаётся вручную на вкладке «Модель и правила». Также нет цен покупки ваших игроков — по умолчанию цена продажи равна текущей; её можно задать в <code>purchase_prices</code> через API для точного расчёта прибыли.</div></div>`,
+    });
+  }
+
+  function toggleListSetting(key, id) {
+    const list = (state.settings[key] || []).map(Number);
+    const idx = list.indexOf(Number(id));
+    if (idx >= 0) list.splice(idx, 1); else list.push(Number(id));
+    queueSettings({ [key]: list });
+    UI.toast(idx >= 0 ? 'Игрок возвращён в выбор' : key === 'locked' ? 'Игрок защищён от продажи' : 'Игрок исключён из подбора');
+    if (key === 'locked' || key === 'banned') { state.result = null; render(); }
+  }
+
+  // ------------------------------------------------------------------- events
+  function bind() {
+    document.getElementById('nav').addEventListener('click', e => {
+      const btn = e.target.closest('.nav-item');
+      if (btn) navigate(btn.dataset.page);
+    });
+    document.getElementById('menu-toggle').addEventListener('click', () => document.getElementById('sidebar').classList.toggle('open'));
+    document.getElementById('top-upload').addEventListener('click', () => document.getElementById('global-file').click());
+    const fileInput = document.getElementById('global-file');
+    fileInput.addEventListener('change', e => { handleUpload(e.target.files[0]); e.target.value = ''; });
+    document.addEventListener('dragover', e => { if (e.target.closest('#dropzone')) { e.preventDefault(); e.target.closest('#dropzone').classList.add('drag'); } });
+    document.addEventListener('dragleave', e => { const dz = e.target.closest('#dropzone'); if (dz) dz.classList.remove('drag'); });
+    document.addEventListener('drop', e => {
+      const dz = e.target.closest('#dropzone');
+      if (!dz) return;
+      e.preventDefault(); dz.classList.remove('drag');
+      const file = e.dataTransfer.files[0];
+      handleUpload(file);
+    });
+    document.addEventListener('click', clickHandler);
+    document.addEventListener('change', changeHandler);
+    document.addEventListener('input', inputHandler);
+  }
+
+  async function clickHandler(e) {
+    const tile = e.target.closest('[data-player-tile]');
+    if (tile && !e.target.closest('[data-act]')) { openPlayer(tile.dataset.playerTile); return; }
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    const act = btn.dataset.act;
+    const id = Number(btn.dataset.id);
+    const value = btn.dataset.value;
+    switch (act) {
+      case 'goto': navigate(btn.dataset.page); break;
+      case 'upload-open': document.getElementById('global-file').click(); break;
+      case 'run-optimize': await runOptimize(); break;
+      case 'opt-mode': state.opt.mode = value; state.result = null; state.compare = null; render(); break;
+      case 'opt-horizon': state.opt.horizon = value; state.result = null; state.compare = null; render(); break;
+      case 'compare-horizons': await compareHorizons(); break;
+      case 'hide-compare': state.compare = null; render(); break;
+      case 'model-info': showModelInfo(); break;
+      case 'apply-result': applyResult(); break;
+      case 'export-result': exportResult(); break;
+      case 'copy-result': copyResult(); break;
+      case 'player-open': openPlayer(id); break;
+      case 'sort': {
+        const col = btn.dataset.col;
+        if (state.filters.sort === col) state.filters.dir *= -1;
+        else { state.filters.sort = col; state.filters.dir = -1; }
+        state.filters.page = 1; render(); break;
+      }
+      case 'filter-pos': state.filters.position = value; state.filters.page = 1; render(); break;
+      case 'page': state.filters.page = Math.max(1, Number(value)); render(); break;
+      case 'toggle-squad': toggleSquadPlayer(id); break;
+      case 'add-to-squad': toggleSquadPlayer(id, true); UI.closeModal(); break;
+      case 'remove-from-squad': toggleSquadPlayer(id, false); break;
+      case 'slot-add': openSlotPicker(btn.dataset.pos); break;
+      case 'set-captain': saveSquadPatch({ captain_id: id, is_demo: false }); break;
+      case 'set-vice': saveSquadPatch({ vice_id: id, is_demo: false }); break;
+      case 'toggle-lock': toggleListSetting('locked', id); break;
+      case 'toggle-ban': toggleListSetting('banned', id); break;
+      case 'squad-save': saveSquadPatch({}); break;
+      case 'squad-clear': UI.confirmDialog('Очистить состав?', 'Все 15 игроков будут удалены. Рекомендации переключатся в режим сборки с нуля.', () => saveSquadPatch({ player_ids: [], captain_id: null, vice_id: null, is_demo: false }), 'Очистить'); break;
+      case 'squad-demo': await demoSquad(); break;
+      case 'dismiss-demo': saveSquadPatch({ is_demo: false }); break;
+      case 'settings-reset': await resetSettings(); break;
+      case 'fdr-set': {
+        const fdr = { ...(state.settings.fdr || {}), [btn.dataset.club]: Number(value) };
+        queueSettings({ fdr }); render(); break;
+      }
+      case 'snap-activate': await activateSnapshot(id); break;
+      case 'snap-delete': UI.confirmDialog('Удалить загрузку?', 'История этой версии данных будет удалена без возможности восстановления.', async () => {
+        try { await api.removeSnapshot(id); await loadBootstrap(true); state.compare = null; UI.toast('Загрузка удалена'); }
+        catch (err) { UI.toast(err.message, 'err'); }
+      }, 'Удалить'); break;
+    }
+  }
+
+  function changeHandler(e) {
+    const el = e.target;
+    const kind = el.dataset.change;
+    if (!kind) return;
+    switch (kind) {
+      case 'ep-field': state.filters.epField = el.value; render(); break;
+      case 'club': state.filters.club = el.value; state.filters.page = 1; render(); break;
+      case 'min-minutes': state.filters.minMinutes = Number(el.value); state.filters.page = 1; render(); break;
+      case 'only-fit': state.filters.onlyFit = el.checked; state.filters.page = 1; render(); break;
+      case 'squad-bank': saveSquadPatch({ bank: Math.max(0, Number(el.value) || 0), is_demo: false }, { silent: true }); break;
+      case 'squad-ft': saveSquadPatch({ free_transfers: Math.max(0, Math.min(5, Number(el.value) || 0)), is_demo: false }, { silent: true }); break;
+      case 'setting': queueSettings({ [el.dataset.key]: Number(el.value) }); break;
+      case 'setting-num': queueSettings({ [el.dataset.key]: Number(el.value) }); break;
+      case 'setting-str': queueSettings({ [el.dataset.key]: el.value }); break;
+      case 'diff-select': {
+        const [from, to] = el.value.split('|').map(Number);
+        api.diff(from, to).then(d => { state.diff = d; render(); }).catch(err => UI.toast(err.message, 'err'));
+        break;
+      }
+    }
+  }
+
+  let searchTimer = null;
+  function inputHandler(e) {
+    const el = e.target;
+    if (el.type === 'range' && el.dataset.change === 'setting') {
+      const num = document.querySelector(`[data-number="${el.dataset.key}"]`);
+      if (num) num.value = el.value;
+      return;
+    }
+    if (el.id === 'player-search') {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        state.filters.search = el.value;
+        state.filters.page = 1;
+        render();
+        const input = document.getElementById('player-search');
+        if (input) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+      }, 260);
+    }
+  }
+
+  function toggleSquadPlayer(id, forceAdd) {
+    UI.closeModal();
+    const ids = (state.squad.player_ids || []).map(Number);
+    const idx = ids.indexOf(id);
+    if (idx >= 0 && forceAdd !== true) ids.splice(idx, 1);
+    else if (idx < 0 && forceAdd !== false) ids.push(id);
+    else { render(); return; }
+    if (ids.length > 15) { UI.toast('В составе уже 15 игроков', 'err'); return; }
+    const patch = { player_ids: ids, is_demo: false };
+    if (!ids.includes(Number(state.squad.captain_id))) patch.captain_id = ids[0] || null;
+    if (!ids.includes(Number(state.squad.vice_id))) patch.vice_id = ids[1] || null;
+    saveSquadPatch(patch, { silent: true });
+  }
+
+  async function applyResult() {
+    const r = state.result;
+    if (!r || r.status !== 'optimal') return;
+    UI.confirmDialog('Применить рекомендованный состав?',
+      `Будет сохранено 15 игроков, капитан и остаток бюджета ${M(Math.max(0, r.budget_left))}. Свободные трансферы сбросятся до 1 — скорректируйте их в «Мой состав» перед следующим туром.`,
+      async () => {
+        try {
+          await api.applySquad({
+            player_ids: r.players.map(p => p.player_id),
+            captain_id: r.captain_id, vice_id: r.vice_id,
+            bank: Math.max(0, r.budget_left), free_transfers: 1,
+          });
+          await loadBootstrap(true);
+          state.result = null; state.compare = null;
+          await computeDashboard();
+          UI.toast('Состав обновлён');
+          navigate('dashboard');
+        } catch (err) { UI.toast(err.message, 'err'); }
+      }, 'Применить');
+  }
+
+  async function exportResult() {
+    if (!state.result) return;
+    try {
+      const text = await api.exportCsv(state.result.players);
+      const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'fpl_recommendation.csv';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      UI.toast('CSV скачан');
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  function copyResult() {
+    if (!state.result) return;
+    const text = state.result.players.map(p => `${p.name} (${p.club}, ${p.position}) — ${N(p.cost, 1)}m${p.captain ? ' [K]' : ''}`).join('\n');
+    navigator.clipboard.writeText(text).then(() => UI.toast('Список скопирован')).catch(() => UI.toast('Не удалось скопировать', 'err'));
+  }
+
+  async function demoSquad() {
+    try {
+      await api.demoSquad();
+      await loadBootstrap(true);
+      state.result = null;
+      await computeDashboard();
+      UI.toast('Демонстрационный состав создан');
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  async function resetSettings() {
+    UI.confirmDialog('Сбросить настройки?', 'Все веса модели, FDR и правила вернутся к значениям по умолчанию.', async () => {
+      try { await api.resetSettings(); await loadBootstrap(true); state.result = null; await computeDashboard(); UI.toast('Настройки сброшены'); }
+      catch (err) { UI.toast(err.message, 'err'); }
+    }, 'Сбросить');
+  }
+
+  async function activateSnapshot(id) {
+    try {
+      await api.activate(id);
+      await loadBootstrap(true);
+      state.result = null; state.compare = null;
+      await computeDashboard();
+      UI.toast('Активная загрузка изменена');
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  // --------------------------------------------------------------------- init
+  let booted = false;
+  async function init() {
+    if (booted) return;
+    booted = true;
+    bind();
+    UI.hydrateIcons();
+    await loadBootstrap();
+    await computeDashboard();
+  }
+  document.addEventListener('DOMContentLoaded', init);
+})();
