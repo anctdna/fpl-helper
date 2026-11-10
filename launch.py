@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import platform
+import shutil
 import socket
 import subprocess
 import sys
@@ -34,6 +35,17 @@ DEFAULT_PORT = int(os.environ.get("FPL_PORT") or os.environ.get("PORT") or 8000)
 DEFAULT_HOST = os.environ.get("FPL_HOST", "0.0.0.0")
 
 MIN_PYTHON = (3, 10)
+
+# pip must never prompt and must fail in bounded time instead of hanging:
+# a silent credential/proxy prompt or the default 5 retries used to look frozen.
+PIP_INSTALL_FLAGS = [
+    "--disable-pip-version-check",
+    "--no-input",
+    "--prefer-binary",
+    "--progress-bar", "off",
+    "--timeout", "30",
+    "--retries", "2",
+]
 
 BANNER = """
   FPL Helper
@@ -107,27 +119,165 @@ def venv_ready(python: Path) -> bool:
         return False
 
 
-def ensure_env() -> Path:
+def _venv_env() -> dict[str, str]:
+    """Environment for pip: never prompt, never spam version checks."""
+    env = dict(os.environ)
+    env.update({
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "PIP_NO_INPUT": "1",       # a hidden keyring/proxy prompt used to hang forever
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONIOENCODING": "utf-8",
+    })
+    return env
+
+
+def stream_command(command: list[str], *, label: str,
+                   env: dict[str, str] | None = None,
+                   heartbeat: float = 15.0,
+                   advice: str | None = None,
+                   advice_after: float = 180.0) -> int:
+    """Run a slow command, echoing its output live and proving it is alive.
+
+    pip prints nothing while it downloads tens of megabytes of wheels, which
+    looks exactly like a frozen window. Every line is echoed immediately and a
+    heartbeat is printed when nothing arrived for a while, so a genuinely slow
+    download is never mistaken for a hang.
+    """
+    print(f"▶ {label}", flush=True)
+    started = time.time()
+    last_output = [started]
+    stop = threading.Event()
+
+    advised = [False]
+
+    def beat() -> None:
+        while not stop.wait(heartbeat):
+            seconds = int(time.time() - started)
+            if time.time() - last_output[0] >= heartbeat - 0.5:
+                print(f"   … {seconds} с: работа идёт, окно не зависло", flush=True)
+            if advice and not advised[0] and seconds >= advice_after:
+                advised[0] = True
+                print()
+                print(advice, flush=True)
+                print()
+
+    try:
+        proc = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1, errors="replace", env=env,
+        )
+    except OSError as exc:
+        print(f"   не удалось запустить команду: {exc}", flush=True)
+        return 1
+
+    threading.Thread(target=beat, daemon=True).start()
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            last_output[0] = time.time()
+            text = line.rstrip()
+            if text:
+                print(f"   {text}", flush=True)
+        return proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
+        raise
+    finally:
+        stop.set()
+
+
+SLOW_BUILD_ADVICE = (
+    "   Это дольше обычного. Если в списке ниже нет строк «Downloading …whl», значит pip\n"
+    "   собирает пакет из исходников: готового пакета для вашей версии Python нет.\n"
+    "   Сборка scipy/pandas может идти десятки минут и часто заканчивается ошибкой.\n"
+    "   Надёжный путь — Python 3.12 или 3.13: установите его с python.org и запустите\n"
+    "       py -3.12 launch.py --reset-env"
+)
+
+
+def pypi_reachable(timeout: float = 5.0) -> bool:
+    """Quick check that packages can be downloaded at all."""
+    try:
+        with urllib.request.urlopen("https://pypi.org/simple/pip/", timeout=timeout) as response:
+            response.read(64)
+            return True
+    except Exception:
+        return False
+
+
+def _manual_install_hint() -> None:
+    print()
+    print("Не удалось поставить зависимости.")
+    print("Что можно сделать:")
+    print("  1. Проверьте интернет (в офисе часто нужен прокси: переменные HTTPS_PROXY/HTTP_PROXY).")
+    print("  2. Повторите установку вручную — это покажет точную ошибку:")
+    print(f'       "{VENV_PYTHON}" -m pip install -r "{ROOT / "requirements.txt"}"')
+    print("  3. Если окружение создалось наполовину, пересоберите его:")
+    print(f"       {Path(sys.executable).name} launch.py --reset-env")
+    print("  4. Диагностика: python launch.py --check")
+    print()
+    print("Готовые сборки pandas и scipy есть для Python 3.10–3.13; на самой новой версии")
+    print("pip может пытаться собрать их из исходников и застрять на этом надолго.")
+
+
+def ensure_env(force: bool = False) -> Path:
     """Create the venv and install requirements if anything is missing."""
+    if force and VENV_DIR.exists():
+        print("Пересоздаю окружение с нуля…", flush=True)
+        shutil.rmtree(VENV_DIR, ignore_errors=True)
     if venv_ready(VENV_PYTHON):
         return VENV_PYTHON
-    print("Первый запуск: готовлю окружение, это займёт около минуты…", flush=True)
+
+    # A half-created venv (interrupted download) has no python next to it.
+    if VENV_DIR.exists() and not VENV_PYTHON.exists():
+        shutil.rmtree(VENV_DIR, ignore_errors=True)
+
+    print()
+    print("Первый запуск: готовлю окружение.", flush=True)
+    print("Скачивается около 100 МБ (pandas, scipy, numpy): на быстром канале — минута,")
+    print("на медленном — дольше. Ниже видно, что происходит; закрывать окно не нужно.", flush=True)
+
+    if not pypi_reachable():
+        print()
+        print("! pypi.org не отвечает. Если интернет за прокси, задайте HTTPS_PROXY и HTTP_PROXY,")
+        print("  иначе установка будет висеть на попытках соединения.", flush=True)
+
+    env = _venv_env()
     try:
         if not VENV_PYTHON.exists():
-            subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True)
-        subprocess.run([str(VENV_PYTHON), "-m", "pip", "install", "--quiet", "--upgrade", "pip"],
-                       check=False)
-        subprocess.run(
-            [str(VENV_PYTHON), "-m", "pip", "install", "--quiet", "-r",
-             str(ROOT / "requirements.txt")],
-            check=True,
+            code = stream_command([sys.executable, "-m", "venv", str(VENV_DIR)],
+                                  label="Создаю виртуальное окружение (.venv)…", env=env,
+                                  heartbeat=20)
+            if code != 0:
+                _manual_install_hint()
+                raise SystemExit(1)
+        stream_command(
+            [str(VENV_PYTHON), "-m", "pip", "install", *PIP_INSTALL_FLAGS, "--quiet",
+             "--upgrade", "pip"],
+            label="Обновляю pip…", env=env, heartbeat=20,
         )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        print()
-        print("Не удалось подготовить окружение.")
-        print("Проверьте подключение к интернету и запустите файл ещё раз.")
-        print(f"Подробности: {exc}")
+        code = stream_command(
+            [str(VENV_PYTHON), "-m", "pip", "install", *PIP_INSTALL_FLAGS, "-r",
+             str(ROOT / "requirements.txt")],
+            label="Ставлю зависимости (самый долгий шаг)…", env=env, heartbeat=15,
+            advice=SLOW_BUILD_ADVICE, advice_after=240,
+        )
+        if code != 0:
+            _manual_install_hint()
+            raise SystemExit(1)
+    except OSError as exc:
+        print(f"Ошибка запуска: {exc}")
+        _manual_install_hint()
         raise SystemExit(1)
+    except KeyboardInterrupt:
+        print()
+        print("Установка прервана. Запустите файл ещё раз — она продолжится с того же места.")
+        raise SystemExit(1)
+
+    if not venv_ready(VENV_PYTHON):
+        _manual_install_hint()
+        raise SystemExit(1)
+    print()
     print("Окружение готово.", flush=True)
     return VENV_PYTHON
 
@@ -213,14 +363,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reload", action="store_true", help="автоперезагрузка при правках кода")
     parser.add_argument("--check", action="store_true", help="показать окружение и выйти")
     parser.add_argument("--env-only", action="store_true", help="только подготовить окружение")
+    parser.add_argument("--reset-env", action="store_true",
+                        help="удалить .venv и собрать окружение заново")
     args = parser.parse_args(argv)
 
     if args.check:
         print(f"Корень проекта: {ROOT}")
         print(f"Система: {platform.platform()}")
         print(f"Текущий Python: {sys.executable} ({platform.python_version()})")
-        print(f"Virtualenv: {VENV_DIR} (готов: {venv_ready(VENV_PYTHON)})")
+        ready = venv_ready(VENV_PYTHON)
+        print(f"Virtualenv: {VENV_DIR} (готов: {ready})")
         print(f"Кодировка вывода: {sys.stdout.encoding}")
+        if not ready:
+            online = pypi_reachable(timeout=4.0)
+            print(f"pypi.org: {'доступен' if online else 'НЕ доступен — установка зависнет'}")
+            if not online and (os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")):
+                print("  (прокси задан, проверьте его доступность)")
         try:
             port, running = resolve_port(args.port)
             state = "уже работает FPL Helper" if running else "свободен"
@@ -238,14 +396,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.env_only:
-        print(ensure_env())
+        print(ensure_env(force=args.reset_env))
         return 0
 
     os.chdir(ROOT)
 
     # Started by the system Python (double-click, `python3 launch.py`)? Move into the venv.
     if not in_project_venv():
-        python = ensure_env()
+        python = ensure_env(force=args.reset_env)
         command = [str(python), str(Path(__file__).resolve()), *sys.argv[1:]]
         if IS_WINDOWS:
             return subprocess.call(command)
