@@ -1,0 +1,10 @@
+# Batch files must stay CRLF and ASCII: cmd.exe misparses LF-only .bat files
+# and garbles UTF-8 text (that used to break the Windows launcher).
+*.bat       text eol=crlf
+*.cmd       text eol=crlf
+
+# Unix entry points and sources
+*.sh        text eol=lf
+*.command   text eol=lf
+*.desktop   text eol=lf
+*.py        text eol=lf
