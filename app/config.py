@@ -32,6 +32,57 @@ HORIZONS = {
     "season": {"label": "Дистанция (6 туров)", "games": 6},
 }
 
+# ------------------------------------------------------------------ FPL chips
+# Each chip can be played once per half of the season (GW1-19 and GW20-38).
+SEASON_HALVES = [
+    {"period": 1, "label": "Первая половина", "from": 1, "to": 19},
+    {"period": 2, "label": "Вторая половина", "from": 20, "to": 38},
+]
+
+CHIPS = [
+    {
+        "code": "wildcard",
+        "name": "Wildcard",
+        "short": "WC",
+        "icon": "refresh",
+        "desc": "Неограниченные трансферы без штрафа. Состав сохраняется после тура.",
+        "rule": "Играть, когда состав нужно перестроить целиком: много травм, провал по форме "
+                "или смена стратегии перед серией туров.",
+    },
+    {
+        "code": "free_hit",
+        "name": "Free Hit",
+        "short": "FH",
+        "icon": "spark",
+        "desc": "Один тур с любым составом, затем команда возвращается к прежней.",
+        "rule": "Играть в туре с неудобным календарём или когда половина состава не играет.",
+    },
+    {
+        "code": "bench_boost",
+        "name": "Bench Boost",
+        "short": "BB",
+        "icon": "users",
+        "desc": "Очки всех 15 игроков идут в зачёт, включая запасных.",
+        "rule": "Играть, когда скамейка реально играет и даёт много очков — обычно в двойном туре.",
+    },
+    {
+        "code": "triple_captain",
+        "name": "Triple Captain",
+        "short": "TC",
+        "icon": "target",
+        "desc": "Капитан приносит тройные очки вместо двойных.",
+        "rule": "Играть на явном фаворите с лёгким матчем — по коэффициентам ставок это видно лучше всего.",
+    },
+]
+
+# Thresholds used by the planner (points).
+CHIP_CRITERIA = {
+    "bench_boost": {"ready": 15.0, "consider": 11.0},
+    "triple_captain": {"ready": 8.0, "consider": 6.0},
+    "free_hit": {"ready": 15.0, "consider": 9.0},
+    "wildcard": {"ready": 20.0, "consider": 11.0},
+}
+
 # Columns we require in an uploaded CSV. Everything else is optional and used
 # opportunistically, so future FPL exports with a slightly different schema
 # keep working.
@@ -91,6 +142,7 @@ DEFAULT_SETTINGS = {
     "free_transfers": 1,
     "max_transfers": 5,
     "horizon": "balanced",
+    "next_gameweek": 0,   # 0 = derive from the number of gameweeks already played
     "max_per_club": 3,
     "fdr": {},          # club_name -> 1..5 (3 = neutral)
     "locked": [],       # player_ids that must stay in the squad
@@ -109,5 +161,5 @@ SETTING_RANGES = {
     "bench_weight": (0.0, 0.5), "hit_cost": (0.0, 12.0), "discount": (0.5, 1.0),
     "bank": (0.0, 50.0), "wildcard_budget": (50.0, 200.0),
     "free_transfers": (0, 5), "max_transfers": (0, 15),
-    "max_per_club": (1, 5),
+    "max_per_club": (1, 5), "next_gameweek": (0, 38),
 }

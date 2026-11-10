@@ -23,6 +23,15 @@ const UI = (() => {
     lock: '<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/>',
     chart: '<path d="M4 19V5M4 19h16M8 16v-4M12 16V8M16 16v-6M20 16V4"/>',
     search: '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>',
+    zap: '<path d="M13 2L4.5 13.5H11l-1 8.5L19 10.5h-6.5L13 2z"/>',
+    trophy: '<path d="M8 4h8v5a4 4 0 01-8 0V4z"/><path d="M8 5H5v2a3 3 0 003 3M16 5h3v2a3 3 0 01-3 3"/><path d="M12 13v4M9 21h6M10 17h4l1 4H9l1-4z"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+    layers: '<path d="M12 3l9 4.5-9 4.5-9-4.5L12 3z"/><path d="M3 12l9 4.5 9-4.5M3 16.5L12 21l9-4.5"/>',
+    chevron: '<path d="M6 9l6 6 6-6"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 5.5A1.5 1.5 0 0013.5 4H5.5A1.5 1.5 0 004 5.5v8A1.5 1.5 0 005.5 15"/>',
+    user: '<circle cx="12" cy="8" r="3.6"/><path d="M4.5 20.5c0-4 3.4-6.3 7.5-6.3s7.5 2.3 7.5 6.3"/>',
+    pencil: '<path d="M16.5 4.5l3 3L8 19H5v-3L16.5 4.5z"/><path d="M14.5 6.5l3 3"/>',
+    enter: '<path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3"/><path d="M10 8l4 4-4 4M14 12H3"/>',
   };
 
   function icon(name, size = 16, color = 'currentColor') {
