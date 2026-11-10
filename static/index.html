@@ -20,8 +20,10 @@
         <button class="nav-item" data-page="recommend"><span class="nav-ico" data-icon="spark"></span>Рекомендации<span class="nav-dot" id="nav-dot"></span></button>
         <button class="nav-item" data-page="players"><span class="nav-ico" data-icon="list"></span>Игроки</button>
         <button class="nav-item" data-page="squad"><span class="nav-ico" data-icon="users"></span>Мой состав</button>
+        <button class="nav-item" data-page="chips"><span class="nav-ico" data-icon="zap"></span>Чипы<span class="nav-badge hidden" id="chips-nav-badge"></span></button>
         <button class="nav-item" data-page="odds"><span class="nav-ico" data-icon="target"></span>Коэффициенты<span class="nav-badge hidden" id="odds-nav-badge"></span></button>
         <button class="nav-item" data-page="data"><span class="nav-ico" data-icon="upload"></span>Данные</button>
+        <button class="nav-item" data-page="profiles"><span class="nav-ico" data-icon="layers"></span>Профили<span class="nav-badge hidden" id="profiles-nav-badge"></span></button>
         <button class="nav-item" data-page="settings"><span class="nav-ico" data-icon="sliders"></span>Модель и правила</button>
       </nav>
       <div class="sidebar-foot">
@@ -39,6 +41,11 @@
           <p id="page-subtitle">Ваш состав и прогноз на ближайшие туры</p>
         </div>
         <div class="topbar-actions">
+          <button class="profile-chip" id="profile-chip" title="Активный профиль — нажмите, чтобы переключить">
+            <span class="profile-avatar" id="profile-initial">?</span>
+            <span class="profile-name" id="profile-label">Профиль</span>
+            <span class="profile-chevron" data-icon="chevron"></span>
+          </button>
           <div class="dataset-chip" id="dataset-chip" title="Активная загрузка">
             <span class="pulse"></span>
             <span id="dataset-label">Загрузка…</span>
@@ -52,8 +59,10 @@
         <section class="page" id="page-recommend"></section>
         <section class="page" id="page-players"></section>
         <section class="page" id="page-squad"></section>
+        <section class="page" id="page-chips"></section>
         <section class="page" id="page-odds"></section>
         <section class="page" id="page-data"></section>
+        <section class="page" id="page-profiles"></section>
         <section class="page" id="page-settings"></section>
       </div>
     </div>
@@ -62,6 +71,7 @@
   <div id="modal-root"></div>
   <div id="toast-root"></div>
   <input type="file" id="global-file" accept=".csv,text/csv" hidden />
+  <input type="file" id="profile-file" accept=".json,application/json" hidden />
 
   <script src="/js/api.js"></script>
   <script src="/js/ui.js"></script>

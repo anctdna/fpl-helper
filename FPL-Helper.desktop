@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=FPL Helper
+Comment=Запустить локальный сервер и открыть интерфейс
+Exec=bash -c 'cd "$(dirname "$1")" && exec ./FPL-Helper.command' _ %k
+Icon=utilities-terminal
+Terminal=true
+Categories=Utility;Sports;

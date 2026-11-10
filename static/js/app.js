@@ -8,8 +8,10 @@
     recommend: ['Рекомендации', 'Оптимальные трансферы и стартовый состав'],
     players: ['Игроки', 'Вся статистика и прогноз ожидаемых очков'],
     squad: ['Мой состав', 'Отметьте 15 игроков вашей команды'],
+    chips: ['Чипы', 'Когда играть Wildcard, Free Hit, Bench Boost и Triple Captain'],
     odds: ['Коэффициенты', 'Ставки на следующий матч, автоматически распределённые по игрокам'],
     data: ['Данные', 'Еженедельная загрузка CSV и история изменений'],
+    profiles: ['Профили', 'Несколько команд, переключение и резервные копии'],
     settings: ['Модель и правила', 'Настройте прогноз под свою стратегию'],
   };
 
@@ -31,6 +33,11 @@
     quick: null,
     compare: null,
     uploadResult: null,
+    profiles: [],
+    activeProfile: {},
+    chips: null,
+    chipPeriod: null,
+    chipBusy: false,
     odds: null,
     oddsDraft: '',
     oddsExpand: null,
@@ -58,6 +65,8 @@
       state.modelMeta = d.model_meta || {};
       state.diff = d.diff || null;
       state.missing = d.missing_squad_players || [];
+      state.profiles = d.profiles || [];
+      state.activeProfile = d.active_profile || {};
       state.oddsMode = (d.odds_info || {}).mode || state.settings.odds_mode || 'win';
       if (!state.opt.horizon) state.opt.horizon = state.settings.horizon || 'balanced';
       updateChrome();
@@ -78,6 +87,22 @@
     document.getElementById('side-games').textContent = state.modelMeta.games_played || '—';
     const dot = document.getElementById('nav-dot');
     dot.classList.toggle('show', !!(state.quick && state.quick.num_transfers > 0));
+    const profile = state.activeProfile || {};
+    const profileLabel = document.getElementById('profile-label');
+    const profileInitial = document.getElementById('profile-initial');
+    if (profileLabel) profileLabel.textContent = profile.name || 'Профиль';
+    if (profileInitial) profileInitial.textContent = initial(profile.name);
+    const profilesBadge = document.getElementById('profiles-nav-badge');
+    if (profilesBadge) {
+      profilesBadge.textContent = String((state.profiles || []).length);
+      profilesBadge.classList.toggle('hidden', (state.profiles || []).length < 2);
+    }
+    const chipsInfo = (state.data && state.data.chips_info) || {};
+    const chipsBadge = document.getElementById('chips-nav-badge');
+    if (chipsBadge) {
+      chipsBadge.textContent = `${chipsInfo.available_count || 0}`;
+      chipsBadge.classList.toggle('hidden', !chipsInfo.available_count);
+    }
     const info = (state.data && state.data.odds_info) || {};
     const badge = document.getElementById('odds-nav-badge');
     if (badge) {
@@ -99,6 +124,8 @@
     if (page === 'recommend' && !state.result && !state.busy) runOptimize();
     if (page === 'dashboard' && !state.lineup && !state.busy) computeDashboard();
     if (page === 'odds') loadOdds();
+    if (page === 'chips' && !state.chips) loadChips();
+    if (page === 'profiles') refreshProfiles();
   }
 
   function render() {
@@ -106,7 +133,8 @@
     if (!root) return;
     const renders = {
       dashboard: renderDashboard, recommend: renderRecommend, players: renderPlayers,
-      squad: renderSquad, odds: renderOdds, data: renderData, settings: renderSettings,
+      squad: renderSquad, chips: renderChips, odds: renderOdds, data: renderData,
+      profiles: renderProfiles, settings: renderSettings,
     };
     root.innerHTML = renders[state.page]();
     UI.hydrateIcons(root);
@@ -116,12 +144,14 @@
   async function computeDashboard() {
     if (!state.players.length) return;
     try {
-      const [lineup, quick] = await Promise.all([
+      const [lineup, quick, chips] = await Promise.all([
         api.optimize({ mode: state.validation.valid ? 'lineup' : 'wildcard', horizon: 'next' }),
         api.optimize({ mode: 'transfers', horizon: 'balanced' }),
+        api.chips().catch(() => null),
       ]);
       state.lineup = lineup.status === 'optimal' ? lineup : null;
       state.quick = quick.status === 'optimal' ? quick : null;
+      if (chips) state.chips = chips;
       updateChrome();
       if (state.page === 'dashboard') render();
     } catch (err) { console.warn('dashboard compute', err); }
@@ -231,6 +261,7 @@
             ${recs}
             <button class="btn btn-primary" style="width:100%;margin-top:16px" data-act="goto" data-page="recommend">Все рекомендации ${UI.icon('arrow', 15)}</button>
           </div>
+          ${chipsStrip()}
           <div class="card" style="margin-top:16px">
             <div class="card-head"><h3>Как считается прогноз</h3></div>
             <div class="formula">
@@ -567,6 +598,7 @@
           <button class="btn btn-ghost" data-act="squad-demo">Сгенерировать демо</button>
           <button class="btn btn-ghost" data-act="squad-clear">Очистить</button>
           <button class="btn btn-ghost" data-act="goto" data-page="players">Найти игрока ${UI.icon('arrow', 14)}</button>
+          <button class="btn btn-ghost" data-act="profile-export" data-id="${(state.activeProfile || {}).id}">${UI.icon('download', 14)} Выгрузить в файл</button>
         </div>
         ${overClubs.length ? `<div class="alert alert-error" style="margin-top:14px">Превышен лимит игроков из клуба: ${overClubs.map(([c, n]) => `${E(c)} (${n})`).join(', ')}</div>` : ''}
       </div>
@@ -602,6 +634,482 @@
           <td><button class="btn btn-sm btn-primary" data-act="add-to-squad" data-id="${p.player_id}">+</button></td></tr>`).join('')}
       </tbody></table></div>`,
     });
+  }
+
+  // ---------------------------------------------------------------- profiles
+  const TRANSLIT = { а:'a', б:'b', в:'v', г:'g', д:'d', е:'e', ё:'e', ж:'zh', з:'z', и:'i',
+    й:'y', к:'k', л:'l', м:'m', н:'n', о:'o', п:'p', р:'r', с:'s', т:'t', у:'u', ф:'f',
+    х:'kh', ц:'ts', ч:'ch', ш:'sh', щ:'sch', ъ:'', ы:'y', ь:'', э:'e', ю:'yu', я:'ya' };
+
+  function slugify(value) {
+    const text = String(value || '').toLowerCase().split('').map(c => (c in TRANSLIT ? TRANSLIT[c] : c)).join('');
+    return text.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'team';
+  }
+
+  function initial(name) {
+    return (String(name || '?').trim()[0] || '?').toUpperCase();
+  }
+
+  function plural(n, one, few, many) {
+    const abs = Math.abs(n) % 100;
+    const last = abs % 10;
+    if (abs > 10 && abs < 20) return many;
+    if (last === 1) return one;
+    if (last >= 2 && last <= 4) return few;
+    return many;
+  }
+
+  function downloadJson(data, filename) {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  function profileStats(profile) {
+    const bits = [];
+    bits.push(profile.squad_size ? `${profile.squad_size}/15 игроков` : 'состав не задан');
+    if (profile.is_demo) bits.push('демо');
+    if (profile.chips_used) bits.push(`чипов использовано: ${profile.chips_used}`);
+    return bits.join(' · ');
+  }
+
+  function resetComputed() {
+    state.result = null;
+    state.lineup = null;
+    state.quick = null;
+    state.compare = null;
+    state.chips = null;
+    state.chipPeriod = null;
+    state.odds = null;
+    state.uploadResult = null;
+  }
+
+  async function afterProfileChange(message) {
+    resetComputed();
+    await loadBootstrap();
+    await computeDashboard();
+    if (state.page === 'profiles') render();
+    if (message) UI.toast(message);
+  }
+
+  async function refreshProfiles() {
+    try {
+      const res = await api.profiles();
+      state.profiles = res.profiles || [];
+      state.activeProfile = res.active || {};
+      updateChrome();
+      if (state.page === 'profiles') render();
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  async function switchProfile(id) {
+    const target = (state.profiles || []).find(p => Number(p.id) === Number(id));
+    if (target && target.active) { UI.closeModal(); return; }
+    try {
+      const res = await api.activateProfile(id);
+      UI.closeModal();
+      await afterProfileChange(`Профиль: ${res.active.name}`);
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  function openProfileSwitcher() {
+    const profiles = state.profiles || [];
+    const body = `
+      <div class="profile-picker">
+        ${profiles.map(p => `
+          <button class="profile-pick ${p.active ? 'active' : ''}" data-act="profile-switch" data-id="${p.id}">
+            <span class="profile-avatar">${E(initial(p.name))}</span>
+            <span class="grow" style="min-width:0">
+              <span class="li-name">${E(p.name)}${p.active ? ' <span class="badge badge-green">активен</span>' : ''}</span>
+              <span class="li-sub">${E(profileStats(p))}</span>
+            </span>
+            ${p.active ? '' : `${UI.icon('enter', 16)}`}
+          </button>`).join('')}
+      </div>
+      <div class="row wrap" style="margin-top:16px">
+        <button class="btn btn-primary btn-sm" data-act="profile-create-open">${UI.icon('plus', 14)} Новый профиль</button>
+        <button class="btn btn-ghost btn-sm" data-act="profile-manage">Управление и выгрузка</button>
+      </div>`;
+    UI.modal({ title: 'Профили', subtitle: 'У каждого профиля свой состав, настройки и чипы', body });
+  }
+
+  function renderProfiles() {
+    const profiles = state.profiles || [];
+    const active = state.activeProfile || profiles.find(p => p.active) || {};
+    const rows = profiles.map(p => `
+      <div class="profile-row ${p.active ? 'active' : ''}">
+        <span class="avatar-lg">${E(initial(p.name))}</span>
+        <div class="grow" style="min-width:0">
+          <div class="p-name">${E(p.name)}
+            ${p.active ? '<span class="badge badge-green">активен</span>' : ''}
+            ${p.is_demo ? '<span class="badge badge-grey">демо</span>' : ''}</div>
+          <div class="p-meta">${E(profileStats(p))}</div>
+        </div>
+        <div class="profile-actions">
+          ${p.active ? '' : `<button class="btn btn-sm btn-primary" data-act="profile-switch" data-id="${p.id}">${UI.icon('enter', 13)} Переключиться</button>`}
+          <button class="btn btn-sm btn-ghost" data-act="profile-export" data-id="${p.id}" title="Скачать JSON с составом">${UI.icon('download', 13)} Выгрузить</button>
+          <button class="btn btn-sm btn-ghost" data-act="profile-rename" data-id="${p.id}" title="Переименовать">${UI.icon('pencil', 13)}</button>
+          <button class="btn btn-sm btn-ghost" data-act="profile-duplicate" data-id="${p.id}" title="Создать копию">${UI.icon('copy', 13)}</button>
+          ${profiles.length > 1 ? `<button class="btn btn-sm btn-danger" data-act="profile-delete" data-id="${p.id}" title="Удалить">${UI.icon('trash', 13)}</button>` : ''}
+        </div>
+      </div>`).join('');
+
+    const usedChips = profiles.reduce((sum, p) => sum + (p.chips_used || 0), 0);
+    return `
+      <div class="card">
+        <div class="card-head">
+          <div><h2>Профили</h2><div class="sub">Каждый профиль — своя команда: состав, банк, настройки модели и чипы. Данные игроков общие.</div></div>
+          <span class="badge badge-purple">${profiles.length} ${plural(profiles.length, 'профиль', 'профиля', 'профилей')}</span>
+        </div>
+        ${rows}
+        <div class="divider"></div>
+        <div class="grid grid-2" style="gap:16px">
+          <div>
+            <div class="section-title" style="margin-top:0">Новый профиль</div>
+            <label class="field">Название
+              <input type="text" id="new-profile-name" maxlength="60" placeholder="Например: Основная команда" />
+            </label>
+            <label class="switch" style="margin-top:10px">
+              <input type="checkbox" id="new-profile-copy" checked /> Скопировать состав и настройки активного
+            </label>
+            <button class="btn btn-primary" style="margin-top:14px;width:100%" data-act="profile-create">
+              ${UI.icon('plus', 15)} Создать профиль
+            </button>
+          </div>
+          <div>
+            <div class="section-title" style="margin-top:0">Текущий профиль</div>
+            <div class="chip-metrics" style="grid-template-columns:1fr 1fr">
+              <div class="chip-metric"><span>Состав</span><strong>${active.squad_size || 0} / 15</strong></div>
+              <div class="chip-metric"><span>Чипов использовано</span><strong>${active.chips_used || 0} / 8</strong></div>
+            </div>
+            <button class="btn btn-ghost" style="margin-top:14px;width:100%" data-act="profile-export" data-id="${active.id}">
+              ${UI.icon('download', 15)} Выгрузить команду в файл
+            </button>
+            <div class="small muted" style="margin-top:8px">JSON с составом, банком, ценами покупки, настройками и чипами. Его можно загрузить на другом компьютере.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:16px">
+        <div class="card-head"><div><h2>Импорт и резервная копия</h2>
+          <div class="sub">Всё восстанавливается из JSON: профили, составы, настройки, чипы</div></div>
+          <span class="badge badge-grey">${usedChips} ${plural(usedChips, 'чип', 'чипа', 'чипов')} отмечено</span></div>
+        <div class="dropzone small" id="profile-dropzone">
+          <div class="dz-icon">${UI.icon('upload', 22)}</div>
+          <div class="dz-title">Перетащите JSON или нажмите для выбора</div>
+          <div class="dz-sub">Файл выгрузки FPL Helper (fpl-team-*.json или резервная копия)</div>
+        </div>
+        <div class="grid grid-2" style="gap:14px;margin-top:14px">
+          <label class="field">Куда импортировать
+            <select id="profile-import-mode">
+              <option value="new">Как новый профиль (безопасно)</option>
+              <option value="replace">Заменить текущий профиль</option>
+            </select>
+          </label>
+          <label class="field">Название (необязательно)
+            <input type="text" id="profile-import-name" maxlength="60" placeholder="Взять из файла" />
+          </label>
+        </div>
+        <div class="divider"></div>
+        <div class="row wrap">
+          <button class="btn btn-ghost" data-act="profile-backup-all">${UI.icon('download', 15)} Скачать резервную копию (все профили)</button>
+        </div>
+      </div>
+
+      <div class="callout" style="margin-top:16px">${UI.icon('info', 18)}<div>
+        <b>Что входит в выгрузку.</b> Состав из 15 игроков, капитан и вице, банк, число свободных трансферов,
+        цены покупки (для точного расчёта цены продажи), все настройки модели, сложность календаря,
+        коэффициенты ставок и отметки о чипах. Статистика игроков не дублируется — она берётся из загруженного CSV.
+      </div></div>`;
+  }
+
+  async function createProfileFromForm(activate = true) {
+    const nameInput = document.getElementById('new-profile-name');
+    const copyInput = document.getElementById('new-profile-copy');
+    const name = nameInput ? nameInput.value.trim() : '';
+    if (!name) { UI.toast('Укажите название профиля', 'err'); return; }
+    try {
+      const res = await api.createProfile({
+        name,
+        copy_from: copyInput && copyInput.checked ? (state.activeProfile || {}).id : null,
+        activate,
+      });
+      state.profiles = res.profiles;
+      if (activate) {
+        await afterProfileChange(`Создан профиль «${name}»`);
+      } else {
+        render();
+        UI.toast(`Профиль «${name}» создан`);
+      }
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  function renameProfileDialog(id) {
+    const profile = (state.profiles || []).find(p => Number(p.id) === Number(id));
+    if (!profile) return;
+    const overlay = UI.modal({
+      title: 'Название профиля',
+      body: `<label class="field">Имя<input type="text" id="rename-profile-input" maxlength="60" value="${E(profile.name)}" /></label>`,
+      actions: `<button class="btn btn-ghost" data-close>Отмена</button><button class="btn btn-primary" data-act="profile-rename-save" data-id="${id}">Сохранить</button>`,
+    });
+    const input = overlay.querySelector('#rename-profile-input');
+    input.focus();
+    input.select();
+  }
+
+  async function exportProfileToFile(id) {
+    try {
+      const payload = await api.exportProfile(id);
+      const name = (payload.profile || {}).name || 'team';
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadJson(payload, `fpl-team-${slugify(name)}-${stamp}.json`);
+      UI.toast(`Команда «${name}» выгружена в файл`);
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  async function exportAllProfiles() {
+    try {
+      const payload = await api.backup();
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadJson(payload, `fpl-helper-backup-${stamp}.json`);
+      const n = (payload.profiles || []).length;
+      UI.toast(`Резервная копия: ${n} ${plural(n, 'профиль', 'профиля', 'профилей')}`);
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  function readFileText(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
+      reader.readAsText(file);
+    });
+  }
+
+  async function importProfileFile(file) {
+    if (!file) return;
+    const modeSelect = document.getElementById('profile-import-mode');
+    const nameInput = document.getElementById('profile-import-name');
+    const mode = modeSelect ? modeSelect.value : 'new';
+    let payload;
+    try {
+      const text = await readFileText(file);
+      payload = JSON.parse(text);
+    } catch (err) {
+      UI.toast('Файл не похож на выгрузку FPL Helper: нужен JSON', 'err');
+      return;
+    }
+    const body = { payload, activate: true };
+    if (mode === 'replace') {
+      const active = state.activeProfile || {};
+      body.replace_profile_id = active.id;
+      if (!window.confirm(`Заменить профиль «${active.name}» данными из файла? Текущий состав будет перезаписан.`)) return;
+    }
+    const name = nameInput ? nameInput.value.trim() : '';
+    if (name && mode === 'new') body.name = name;
+    try {
+      const res = await api.importProfile(body);
+      state.profiles = res.profiles;
+      const imported = res.imported || res.active;
+      await afterProfileChange(mode === 'replace'
+        ? `Профиль «${imported.name}» восстановлен из файла`
+        : `Импортирован профиль «${imported.name}»`);
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  // ------------------------------------------------------------------- chips
+  const CHIP_STATUS_LABEL = { available: 'Доступен', planned: 'Запланирован', used: 'Использован' };
+  const CHIP_VERDICT = {
+    use: ['Играть сейчас', 'badge-green'],
+    consider: ['Почти готов', 'badge-amber'],
+    wait: ['Подождать', 'badge-grey'],
+    planned: ['Запланирован', 'badge-amber'],
+    used: ['Использован', 'badge-green'],
+    locked: ['Откроется позже', 'badge-grey'],
+    expired: ['Не использован', 'badge-red'],
+    blocked: ['Нужен состав', 'badge-grey'],
+  };
+
+  async function loadChips(force = false) {
+    try {
+      state.chips = await api.chips(force);
+      if (state.page === 'chips') render();
+    } catch (err) { UI.toast(err.message, 'err'); }
+  }
+
+  async function setChip(code, period, status) {
+    if (state.chipBusy) return;
+    const input = document.getElementById(`chip-gw-${code}-${period}`);
+    const raw = input ? Number(input.value) : NaN;
+    const gameweek = Number.isFinite(raw) && raw >= 1 ? Math.round(raw) : (state.chips || {}).gameweek;
+    state.chipBusy = true;
+    try {
+      state.chips = await api.setChip(code, { period, status, gameweek });
+      await loadBootstrap();
+      UI.toast(status === 'used' ? 'Чип отмечен использованным'
+        : status === 'planned' ? 'Чип запланирован'
+        : 'Чип снова доступен');
+      render();
+    } catch (err) { UI.toast(err.message, 'err'); }
+    finally { state.chipBusy = false; }
+  }
+
+  function chipCard(card, halfDef, current) {
+    const status = card.status || 'available';
+    // Chips of another half of the season are not "waiting" — they are simply
+    // not playable yet (or were lost when the half ended).
+    let verdict = card.verdict || status;
+    if (!current) {
+      if (halfDef.future) verdict = 'locked';
+      else if (status === 'used') verdict = 'used';
+      else if (status === 'planned') verdict = 'expired';
+      else verdict = 'expired';
+    }
+    const [verdictLabel, verdictBadge] = CHIP_VERDICT[verdict] || CHIP_VERDICT.wait;
+    const readiness = current && typeof card.readiness === 'number' ? card.readiness : null;
+    const cls = ['chip-card',
+      verdict === 'use' ? 'ready' : '',
+      status === 'used' ? 'used' : '',
+      (verdict === 'locked' || verdict === 'expired' || verdict === 'blocked') ? 'locked' : ''].join(' ');
+    const gwInput = status !== 'used' ? `<label class="chip-gw"><span>GW</span>
+        <input class="chip-gw-input" id="chip-gw-${card.code}-${halfDef.period}"
+          type="number" min="${halfDef.from}" max="${halfDef.to}" step="1"
+          value="${card.gameweek || (current ? state.chips.gameweek : halfDef.from)}" title="Игровой тур"/></label>` : '';
+    let note = '';
+    if (!current && halfDef.future) note = `Чип откроется в GW${halfDef.from}.`;
+    else if (!current && halfDef.past) note = status === 'used'
+      ? `Использован в GW${card.gameweek || '—'}.`
+      : 'Половина сезона закончилась — этот чип не был использован.';
+    const showPlayers = current && card.players && card.players.length
+      && (card.code === 'triple_captain' || card.code === 'bench_boost');
+
+    return `<div class="${cls}">
+      <div class="chip-head">
+        <div class="chip-emblem">${UI.icon(card.icon || 'zap', 18)}</div>
+        <div class="grow" style="min-width:0">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <div class="chip-title">${E(card.name)}</div>
+            <span class="chip-status-pill ${status}">${CHIP_STATUS_LABEL[status] || status}</span>
+          </div>
+          <div class="chip-desc">${E(card.desc || '')}</div>
+        </div>
+        <span class="badge ${verdictBadge}">${verdictLabel}</span>
+      </div>
+      ${current ? `
+        <div>
+          <div class="chip-value">${E(card.value_label || '—')}${readiness !== null ? `<small>· готовность ${readiness}%</small>` : ''}</div>
+          ${readiness !== null ? `<div class="chip-meter" style="margin-top:8px"><i style="width:${Math.max(3, Math.min(100, readiness))}%"></i></div>` : ''}
+          ${card.headline ? `<div class="chip-meter-row"><span>${E(card.headline)}</span></div>` : ''}
+        </div>
+        ${card.reasons && card.reasons.length ? `<ul class="chip-reasons">${card.reasons.map(r => `<li>${E(r)}</li>`).join('')}</ul>` : ''}
+        ${card.metrics && card.metrics.length ? `<div class="chip-metrics">${card.metrics.map(m => `<div class="chip-metric"><span>${E(m.label)}</span><strong>${E(m.value)}</strong></div>`).join('')}</div>` : ''}
+        ${showPlayers ? `<div class="small muted">${card.players.map(p => E(p.name)).join(' · ')}</div>` : ''}
+      ` : (note ? `<div class="small muted">${E(note)}</div>` : '')}
+      <div class="chip-actions">
+        ${current && status !== 'used' ? `${gwInput}
+          <button class="btn btn-sm btn-primary" data-act="chip-use" data-chip="${card.code}" data-period="${halfDef.period}">${UI.icon('check', 13)} Использован</button>` : ''}
+        ${status === 'available' ? `<button class="btn btn-sm btn-ghost" data-act="chip-plan" data-chip="${card.code}" data-period="${halfDef.period}">${current ? 'Запланировать' : 'Запланировать заранее'}</button>` : ''}
+        ${status !== 'available' ? `<button class="btn btn-sm btn-ghost" data-act="chip-available" data-chip="${card.code}" data-period="${halfDef.period}">Вернуть в доступные</button>` : ''}
+      </div>
+    </div>`;
+  }
+
+  function renderChips() {
+    if (!state.players.length) return noDataCard();
+    const report = state.chips;
+    if (!report) return `<div class="card"><div class="empty-state">Считаем готовность чипов…</div></div>`;
+    const summary = report.summary || {};
+    const defs = ((report.chips_meta || {}).definitions) || [];
+    const halves = report.halves || [];
+    const selected = state.chipPeriod || report.period;
+    const halfDef = halves.find(h => h.period === selected) || halves[0] || { period: 1, label: '', from: 1, to: 19, chips: [] };
+    const current = selected === report.period;
+
+    const cards = (current ? report.chips : halfDef.chips).map(item => {
+      const def = defs.find(d => d.code === item.code) || {};
+      return chipCard({ ...def, ...item }, halfDef, current);
+    }).join('');
+
+    const tabs = halves.map(h => `
+      <button class="chip-half ${h.period === selected ? 'active' : ''}" data-act="chip-half" data-value="${h.period}">
+        <b>${E(h.label)}</b><span>GW${h.from}–${h.to}${h.is_current ? ' · сейчас' : ''}</span>
+        <div class="chip-half-dots">${h.chips.map(c => `<i class="chip-dot ${c.status}" title="${E(c.name)}: ${CHIP_STATUS_LABEL[c.status] || c.status}"></i>`).join('')}</div>
+      </button>`).join('');
+
+    const next = report.next_action;
+    const nextBlock = next ? `<div class="chip-next">
+        <div class="gw">GW${next.gameweek}</div>
+        <div class="txt grow"><b>${E(next.name)}</b> · ${E(next.value_label)}<br/>${E(next.headline)}</div>
+        <span class="badge ${next.confidence === 'high' ? 'badge-green' : 'badge-amber'}">${next.confidence === 'high' ? 'уверенно' : 'рассмотреть'}</span>
+      </div>`
+      : `<div class="alert alert-info">Ни один чип пока не окупается. Ниже — условия, при которых его стоит включить.</div>`;
+
+    const watch = (report.watch || []).length
+      ? `<div class="card" style="margin-top:16px">
+          <div class="card-head"><div><h3>Что отслеживать</h3><div class="sub">Чипы, до которых не хватает условий</div></div></div>
+          ${report.watch.map(w => `<div class="list-item"><div class="grow"><div class="li-name">${E(w.name)}</div>
+            <div class="li-sub">${E(w.headline)}</div></div><span class="badge badge-grey">подождать</span></div>`).join('')}
+        </div>` : '';
+
+    return `
+      <div class="card">
+        <div class="card-head">
+          <div><h2>Чипы сезона</h2><div class="sub">Каждый чип даётся один раз в каждой половине сезона и не переносится</div></div>
+          <div class="row wrap">
+            <span class="badge badge-purple">${summary.available} из ${summary.total} доступно</span>
+            <span class="badge badge-grey">за сезон ${summary.season_used} / ${summary.season_total}</span>
+          </div>
+        </div>
+        ${(report.warnings || []).map(w => `<div class="alert alert-warn">${E(w)}</div>`).join('')}
+        ${nextBlock}
+        <div class="row wrap" style="margin-top:14px;justify-content:space-between;align-items:flex-end">
+          <div class="chip-half-tabs">${tabs}</div>
+          <label class="field" style="max-width:170px;margin:0">Следующий тур (GW)
+            <input type="number" id="next-gw" min="1" max="38" step="1" value="${report.gameweek}" data-change="next-gw"/>
+          </label>
+        </div>
+      </div>
+      <div class="chip-grid" style="margin-top:16px">${cards}</div>
+      ${watch}
+      <div class="callout" style="margin-top:16px">${UI.icon('info', 18)}<div>
+        <b>Как считается готовность.</b> Каждый чип сравнивается со своим порогом: Bench Boost — сумма прогноза четырёх запасных,
+        Triple Captain — прогноз лучшего капитана, Free Hit — прирост идеальной основы на один тур, Wildcard — прирост
+        неограниченных трансферов над планом с учётом штрафов. Порог — это точка, где чип окупается, а не гарантия.
+        <br/><br/>
+        Оценка честная для <b>ближайшего тура</b>: коэффициенты ставок есть только на него, а двойные туры в CSV не видны.
+        Поэтому чипы Bench Boost и Triple Captain особенно стоит проверять в двойных турах — там их ценность выше.
+      </div></div>
+      <div class="row" style="margin-top:14px">
+        <button class="btn btn-ghost btn-sm" data-act="chips-refresh">${UI.icon('refresh', 14)} Пересчитать</button>
+        <button class="btn btn-danger btn-sm" data-act="chips-reset">Сбросить отметки</button>
+      </div>`;
+  }
+
+  function chipsStrip() {
+    const info = (state.data && state.data.chips_info) || {};
+    if (!info.chips) return '';
+    const rec = state.chips && state.chips.next_action;
+    const pills = info.chips.map(c => {
+      const badge = c.status === 'used' ? 'badge-green' : c.status === 'planned' ? 'badge-amber' : 'badge-purple';
+      return `<span class="badge ${badge}" title="${E(c.name)}">${E(c.short)}${c.status === 'used' && c.gameweek ? ` · GW${c.gameweek}` : ''}</span>`;
+    }).join(' ');
+    return `<div class="card" style="margin-top:16px">
+      <div class="card-head"><div><h3>Чипы</h3><div class="sub">GW${info.gameweek} · ${E(info.period_label)}</div></div>
+        <span class="badge ${info.available_count ? 'badge-purple' : 'badge-grey'}">${info.available_count} из ${info.total}</span></div>
+      <div class="row wrap" style="gap:6px">${pills}</div>
+      ${rec ? `<div class="chip-next" style="margin-top:12px;padding:11px 13px">
+          <div class="gw" style="font-size:20px">GW${rec.gameweek}</div>
+          <div class="txt grow"><b>${E(rec.name)}</b><br/>${E(rec.value_label)}</div>
+        </div>`
+        : '<div class="small muted" style="margin-top:10px">Пока рано включать чипы — откройте раздел, чтобы увидеть условия.</div>'}
+      <button class="btn btn-ghost btn-sm" style="margin-top:12px;width:100%" data-act="goto" data-page="chips">Открыть чипы</button>
+    </div>`;
   }
 
   // ------------------------------------------------------------------- odds
@@ -1036,6 +1544,31 @@
     });
     document.getElementById('menu-toggle').addEventListener('click', () => document.getElementById('sidebar').classList.toggle('open'));
     document.getElementById('top-upload').addEventListener('click', () => document.getElementById('global-file').click());
+    document.getElementById('profile-chip').addEventListener('click', openProfileSwitcher);
+    const profileFile = document.getElementById('profile-file');
+    if (profileFile) profileFile.addEventListener('change', e => {
+      importProfileFile(e.target.files[0]);
+      e.target.value = '';
+    });
+    document.addEventListener('click', e => {
+      const dz = e.target.closest('#profile-dropzone');
+      if (dz) document.getElementById('profile-file').click();
+    });
+    document.addEventListener('dragover', e => {
+      const dz = e.target.closest('#profile-dropzone');
+      if (dz) { e.preventDefault(); dz.classList.add('drag'); }
+    });
+    document.addEventListener('dragleave', e => {
+      const dz = e.target.closest('#profile-dropzone');
+      if (dz) dz.classList.remove('drag');
+    });
+    document.addEventListener('drop', e => {
+      const dz = e.target.closest('#profile-dropzone');
+      if (!dz) return;
+      e.preventDefault();
+      dz.classList.remove('drag');
+      importProfileFile(e.dataTransfer.files[0]);
+    });
     const fileInput = document.getElementById('global-file');
     fileInput.addEventListener('change', e => { handleUpload(e.target.files[0]); e.target.value = ''; });
     document.addEventListener('dragover', e => { if (e.target.closest('#dropzone')) { e.preventDefault(); e.target.closest('#dropzone').classList.add('drag'); } });
@@ -1107,6 +1640,78 @@
         break;
       }
       case 'odds-club': state.oddsExpand = btn.dataset.club; render(); break;
+      case 'profile-switch': await switchProfile(btn.dataset.id); break;
+      case 'profile-create': await createProfileFromForm(true); break;
+      case 'profile-create-open': UI.closeModal(); navigate('profiles'); break;
+      case 'profile-manage': UI.closeModal(); navigate('profiles'); break;
+      case 'profile-rename': renameProfileDialog(btn.dataset.id); break;
+      case 'profile-rename-save': {
+        const input = document.getElementById('rename-profile-input');
+        const newName = input ? input.value.trim() : '';
+        if (!newName) { UI.toast('Название не может быть пустым', 'err'); break; }
+        try {
+          const res = await api.renameProfile(btn.dataset.id, newName);
+          state.profiles = res.profiles;
+          state.activeProfile = res.active;
+          UI.closeModal();
+          updateChrome();
+          render();
+          UI.toast('Профиль переименован');
+        } catch (err) { UI.toast(err.message, 'err'); }
+        break;
+      }
+      case 'profile-duplicate': {
+        const source = (state.profiles || []).find(p => Number(p.id) === Number(btn.dataset.id));
+        try {
+          const res = await api.createProfile({
+            name: `${source ? source.name : 'Профиль'} (копия)`,
+            copy_from: Number(btn.dataset.id),
+            activate: false,
+          });
+          state.profiles = res.profiles;
+          render();
+          UI.toast('Создана копия профиля');
+        } catch (err) { UI.toast(err.message, 'err'); }
+        break;
+      }
+      case 'profile-delete': {
+        const target = (state.profiles || []).find(p => Number(p.id) === Number(btn.dataset.id));
+        UI.confirmDialog('Удалить профиль?',
+          `Профиль «${target ? target.name : ''}» будет удалён вместе с составом, настройками и отметками о чипах. Данные игроков останутся.`,
+          async () => {
+            try {
+              const wasActive = target && target.active;
+              const res = await api.deleteProfile(btn.dataset.id);
+              state.profiles = res.profiles;
+              if (wasActive) await afterProfileChange('Профиль удалён, переключились на другой');
+              else { render(); UI.toast('Профиль удалён'); }
+            } catch (err) { UI.toast(err.message, 'err'); }
+          }, 'Удалить');
+        break;
+      }
+      case 'profile-export': await exportProfileToFile(Number(btn.dataset.id)); break;
+      case 'profile-backup-all': await exportAllProfiles(); break;
+      case 'profile-import-open': document.getElementById('profile-file').click(); break;
+      case 'chip-half': state.chipPeriod = Number(value); render(); break;
+      case 'chip-use':
+        await setChip(btn.dataset.chip, Number(btn.dataset.period), 'used'); break;
+      case 'chip-plan':
+        await setChip(btn.dataset.chip, Number(btn.dataset.period), 'planned'); break;
+      case 'chip-available':
+        await setChip(btn.dataset.chip, Number(btn.dataset.period), 'available'); break;
+      case 'chips-refresh': await loadChips(true); UI.toast('Готовность чипов пересчитана'); break;
+      case 'chips-reset':
+        UI.confirmDialog('Сбросить отметки о чипах?',
+          'Все чипы снова станут доступными. Использование в этом сезоне не сохранится.',
+          async () => {
+            try {
+              state.chips = await api.resetChips();
+              await loadBootstrap();
+              render();
+              UI.toast('Отметки о чипах сброшены');
+            } catch (err) { UI.toast(err.message, 'err'); }
+          }, 'Сбросить');
+        break;
       case 'odds-template':
         state.oddsDraft = oddsTemplate();
         state.oddsErrors = [];
@@ -1163,6 +1768,18 @@
         if (el.value === '') delete odds[club];
         else odds[club] = Number(el.value);
         saveOddsPatch({ odds }, 'Коэффициент сохранён — прогноз пересчитан');
+        break;
+      }
+      case 'next-gw': {
+        const gw = Math.max(0, Math.min(38, Math.round(Number(el.value) || 0)));
+        (async () => {
+          try {
+            await api.saveSettings({ next_gameweek: gw });
+            await loadBootstrap();
+            await loadChips(true);
+            UI.toast(gw ? `Следующий тур: GW${gw}` : 'Тур определяется автоматически');
+          } catch (err) { UI.toast(err.message, 'err'); }
+        })();
         break;
       }
       case 'diff-select': {

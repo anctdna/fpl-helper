@@ -2,6 +2,8 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+*.db
+*.db-*
 data/app.db
 data/app.db-*
 *.log
