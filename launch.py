@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import socket
 import subprocess
 import sys
@@ -32,9 +33,11 @@ VENV_PYTHON = VENV_DIR / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
 DEFAULT_PORT = int(os.environ.get("FPL_PORT") or os.environ.get("PORT") or 8000)
 DEFAULT_HOST = os.environ.get("FPL_HOST", "0.0.0.0")
 
+MIN_PYTHON = (3, 10)
+
 BANNER = """
-  ⚽  FPL Helper
-  ─────────────────────────────────────────────
+  FPL Helper
+  ---------------------------------------------
   Интерфейс:  {url}
   API-доки:   {url}/api/docs
   Остановка:  Ctrl+C в этом окне
@@ -44,6 +47,52 @@ BANNER = """
 
 
 # --------------------------------------------------------------------- helpers
+def prepare_console() -> None:
+    """Make Cyrillic output safe on legacy Windows consoles and piped streams.
+
+    Python talks to a Windows console through the Unicode API, but redirected
+    output falls back to the ANSI code page and used to raise
+    ``UnicodeEncodeError`` for Russian text. Switching the streams to UTF-8
+    with ``errors="replace"`` costs nothing and removes the whole class of
+    problems; the console code page is aligned too, so child processes agree.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        kernel32.SetConsoleOutputCP(65001)
+        kernel32.SetConsoleCP(65001)
+    except Exception:
+        pass
+
+
+def launcher_problems() -> list[str]:
+    """Static checks for the double-click shortcuts (Windows parses .bat oddly)."""
+    problems: list[str] = []
+    bat = ROOT / "FPL-Helper.bat"
+    if not bat.exists():
+        return ["FPL-Helper.bat не найден — запускайте python launch.py"]
+    data = bat.read_bytes()
+    if any(byte > 127 for byte in data):
+        problems.append(
+            "В FPL-Helper.bat есть не-ASCII символы: cmd.exe читает .bat в кодировке "
+            "консоли и превращает такие строки в «не является внутренней командой»"
+        )
+    if data.count(b"\r\n") != data.count(b"\n"):
+        problems.append(
+            "FPL-Helper.bat сохранён с переводами строк LF: Windows ждёт CRLF и "
+            "может выполнять обрывки строк. Перезагрузите файл из репозитория"
+        )
+    return problems
+
+
 def venv_ready(python: Path) -> bool:
     """True when the project venv exists and has every runtime dependency."""
     if not python.exists():
@@ -63,14 +112,22 @@ def ensure_env() -> Path:
     if venv_ready(VENV_PYTHON):
         return VENV_PYTHON
     print("Первый запуск: готовлю окружение, это займёт около минуты…", flush=True)
-    if not VENV_PYTHON.exists():
-        subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True)
-    subprocess.run([str(VENV_PYTHON), "-m", "pip", "install", "--quiet", "--upgrade", "pip"],
-                   check=False)
-    subprocess.run(
-        [str(VENV_PYTHON), "-m", "pip", "install", "--quiet", "-r", str(ROOT / "requirements.txt")],
-        check=True,
-    )
+    try:
+        if not VENV_PYTHON.exists():
+            subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], check=True)
+        subprocess.run([str(VENV_PYTHON), "-m", "pip", "install", "--quiet", "--upgrade", "pip"],
+                       check=False)
+        subprocess.run(
+            [str(VENV_PYTHON), "-m", "pip", "install", "--quiet", "-r",
+             str(ROOT / "requirements.txt")],
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print()
+        print("Не удалось подготовить окружение.")
+        print("Проверьте подключение к интернету и запустите файл ещё раз.")
+        print(f"Подробности: {exc}")
+        raise SystemExit(1)
     print("Окружение готово.", flush=True)
     return VENV_PYTHON
 
@@ -140,6 +197,12 @@ def already_running(url: str) -> int:
 
 # ------------------------------------------------------------------------ main
 def main(argv: list[str] | None = None) -> int:
+    prepare_console()
+    if sys.version_info < MIN_PYTHON:
+        current = ".".join(str(part) for part in sys.version_info[:3])
+        print(f"FPL Helper требует Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]} или новее, "
+              f"а запущен {current}. Установите новый Python с python.org.")
+        return 1
     parser = argparse.ArgumentParser(
         description="Запуск FPL Helper: сервер + браузер в один клик.",
     )
@@ -154,8 +217,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         print(f"Корень проекта: {ROOT}")
+        print(f"Система: {platform.platform()}")
+        print(f"Текущий Python: {sys.executable} ({platform.python_version()})")
         print(f"Virtualenv: {VENV_DIR} (готов: {venv_ready(VENV_PYTHON)})")
-        print(f"Текущий Python: {sys.executable}")
+        print(f"Кодировка вывода: {sys.stdout.encoding}")
+        try:
+            port, running = resolve_port(args.port)
+            state = "уже работает FPL Helper" if running else "свободен"
+            print(f"Порт {args.port}: {state}" + ("" if port == args.port else f", будет взят {port}"))
+        except RuntimeError as exc:
+            print(f"Порт {args.port}: {exc}")
+        problems = launcher_problems()
+        if problems:
+            print("Ярлык Windows:")
+            for problem in problems:
+                print(f"  ! {problem}")
+        else:
+            print("Ярлык Windows: в порядке")
         print(f"Адрес по умолчанию: http://localhost:{args.port}")
         return 0
 
@@ -206,3 +284,13 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except KeyboardInterrupt:
         raise SystemExit(0)
+    except SystemExit:
+        raise
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+        print()
+        print("FPL Helper не запустился. Скопируйте текст выше — по нему видно причину.")
+        print(f"Проверить окружение: {sys.executable} launch.py --check")
+        raise SystemExit(1)
