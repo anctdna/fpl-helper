@@ -2,9 +2,9 @@
   "name": "FPL Helper — конструктор лучшей команды",
   "short_name": "FPL Helper",
   "description": "Прогноз ожидаемых очков, точная MILP-оптимизация состава и рекомендации по трансферам, чипам и коэффициентам ставок для Fantasy Premier League.",
-  "id": "/",
-  "start_url": "/",
-  "scope": "/",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "display_override": [
     "standalone",
@@ -21,31 +21,31 @@
   ],
   "icons": [
     {
-      "src": "/icons/icon-144.png",
+      "src": "icons/icon-144.png",
       "sizes": "144x144",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-192.png",
+      "src": "icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-512.png",
+      "src": "icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icons/icon-maskable-512.png",
+      "src": "icons/icon-maskable-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/icons/icon.svg",
+      "src": "icons/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
@@ -57,19 +57,19 @@
       "name": "Рекомендации",
       "short_name": "Трансферы",
       "description": "Оптимальные трансферы и стартовый состав",
-      "url": "/?page=recommend"
+      "url": "./?page=recommend"
     },
     {
       "name": "Мой состав",
       "short_name": "Состав",
       "description": "15 игроков вашей команды",
-      "url": "/?page=squad"
+      "url": "./?page=squad"
     },
     {
       "name": "Чипы",
       "short_name": "Чипы",
       "description": "Когда играть Wildcard, Free Hit, Bench Boost и Triple Captain",
-      "url": "/?page=chips"
+      "url": "./?page=chips"
     }
   ]
 }
