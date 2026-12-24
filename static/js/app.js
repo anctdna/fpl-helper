@@ -85,8 +85,11 @@
     document.getElementById('dataset-label').textContent = label;
     document.getElementById('side-players').textContent = state.players.length || '—';
     document.getElementById('side-games').textContent = state.modelMeta.games_played || '—';
+    const hasTransfers = !!(state.quick && state.quick.num_transfers > 0);
     const dot = document.getElementById('nav-dot');
-    dot.classList.toggle('show', !!(state.quick && state.quick.num_transfers > 0));
+    dot.classList.toggle('show', hasTransfers);
+    const bottomDot = document.getElementById('bottom-dot');
+    if (bottomDot) bottomDot.classList.toggle('show', hasTransfers);
     const profile = state.activeProfile || {};
     const profileLabel = document.getElementById('profile-label');
     const profileInitial = document.getElementById('profile-initial');
@@ -109,23 +112,69 @@
       badge.textContent = `${info.set_count || 0}/${info.clubs_total || 0}`;
       badge.classList.toggle('hidden', !info.set_count);
     }
+    // Badge on the mobile "Меню" tab: reminder that chips are still available
+    // inside the drawer section.
+    const menuBadge = document.getElementById('bottom-menu-badge');
+    if (menuBadge) {
+      menuBadge.textContent = String(chipsInfo.available_count || '');
+      menuBadge.classList.toggle('hidden', !chipsInfo.available_count);
+    }
+  }
+
+  function setDrawer(open) {
+    const sidebar = document.getElementById('sidebar');
+    const scrim = document.getElementById('sidebar-scrim');
+    if (!sidebar) return;
+    sidebar.classList.toggle('open', open);
+    document.body.classList.toggle('drawer-open', open);
+    if (scrim) scrim.classList.toggle('show', open);
+    const toggle = document.getElementById('menu-toggle');
+    if (toggle) toggle.setAttribute('aria-expanded', String(open));
+    const bottomMenu = document.getElementById('bottom-menu');
+    if (bottomMenu) bottomMenu.setAttribute('aria-expanded', String(open));
+    if (open) {
+      const active = sidebar.querySelector('.nav-item.active');
+      if (active && sidebar.scrollHeight > sidebar.clientHeight) active.scrollIntoView({ block: 'center' });
+    }
   }
 
   function navigate(page) {
     if (!PAGE_META[page]) return;
     state.page = page;
     document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
+    document.querySelectorAll('.bottom-item[data-page]').forEach(b => {
+      const on = b.dataset.page === page;
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === `page-${page}`));
     document.getElementById('page-title').textContent = PAGE_META[page][0];
     document.getElementById('page-subtitle').textContent = PAGE_META[page][1];
-    document.getElementById('sidebar').classList.remove('open');
+    document.title = `${PAGE_META[page][0]} — FPL Helper`;
+    setDrawer(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    const content = document.getElementById('content');
+    if (content) content.scrollTop = 0;
     render();
     if (page === 'recommend' && !state.result && !state.busy) runOptimize();
     if (page === 'dashboard' && !state.lineup && !state.busy) computeDashboard();
     if (page === 'odds') loadOdds();
     if (page === 'chips' && !state.chips) loadChips();
     if (page === 'profiles') refreshProfiles();
+    syncHash(page);
+  }
+
+  function syncHash(page) {
+    try {
+      const url = page === 'dashboard' ? location.pathname : `?page=${encodeURIComponent(page)}`;
+      history.replaceState(null, '', url);
+    } catch (_) { /* ignore */ }
+  }
+
+  function pageFromURL() {
+    const params = new URLSearchParams(location.search);
+    const page = params.get('page');
+    return PAGE_META[page] ? page : 'dashboard';
   }
 
   function render() {
@@ -451,35 +500,35 @@
     const head = columns.map(([key, label]) => `<th class="sortable ${numericCols.includes(key) ? 'num' : ''}" data-act="sort" data-col="${key}">${label}${f.sort === key ? (dir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('');
 
     const body = shown.map(p => `<tr class="clickable" data-act="player-open" data-id="${p.player_id}">
-      <td><div class="pname">${E(p.player_name)}</div>${p.news ? `<div class="li-sub warn">${E(String(p.news).slice(0, 42))}</div>` : ''}</td>
-      <td><span class="badge badge-grey">${UI.posShort(p.position_name)}</span></td>
-      <td class="pclub">${E(p.club_name)}</td>
-      <td class="num">${N(p.now_cost, 1)}</td>
-      <td class="num pos"><b>${N(p[epField], 2)}</b></td>
-      <td class="num">${N(p.form, 1)}</td>
-      <td class="num">${N(p.xg90, 2)}</td>
-      <td class="num">${N(p.xa90, 2)}</td>
-      <td class="num">${N(p.xgc90, 2)}</td>
-      <td class="num muted">${p.minutes}</td>
-      <td class="num">${N(p.selected_by_percent, 1)}</td>
-      <td class="num ${UI.cls(p.cost_change_event)}">${S(p.cost_change_event, 1)}</td>
-      <td class="num ${UI.cls(p.odds_points)}"><b>${S(p.odds_points, 2)}</b></td>
-      <td><button class="btn btn-sm ${inSquad.has(Number(p.player_id)) ? 'btn-ghost' : 'btn-primary'}" data-act="toggle-squad" data-id="${p.player_id}">
+      <td class="cell-name"><div class="pname">${E(p.player_name)}</div>${p.news ? `<div class="li-sub warn">${E(String(p.news).slice(0, 42))}</div>` : ''}</td>
+      <td data-label="Поз"><span class="badge badge-grey">${UI.posShort(p.position_name)}</span></td>
+      <td class="pclub" data-label="Клуб">${E(p.club_name)}</td>
+      <td class="num" data-label="Цена">${N(p.now_cost, 1)}</td>
+      <td class="num pos" data-label="Прогноз"><b>${N(p[epField], 2)}</b></td>
+      <td class="num" data-label="Форма">${N(p.form, 1)}</td>
+      <td class="num" data-label="xG/90">${N(p.xg90, 2)}</td>
+      <td class="num" data-label="xA/90">${N(p.xa90, 2)}</td>
+      <td class="num" data-label="xGC/90">${N(p.xgc90, 2)}</td>
+      <td class="num muted" data-label="Минуты">${p.minutes}</td>
+      <td class="num" data-label="Владение">${N(p.selected_by_percent, 1)}%</td>
+      <td class="num ${UI.cls(p.cost_change_event)}" data-label="Δ цены">${S(p.cost_change_event, 1)}</td>
+      <td class="num ${UI.cls(p.odds_points)}" data-label="Ставки"><b>${S(p.odds_points, 2)}</b></td>
+      <td class="cell-action"><button class="btn btn-sm ${inSquad.has(Number(p.player_id)) ? 'btn-ghost' : 'btn-primary'}" data-act="toggle-squad" data-id="${p.player_id}">
         ${inSquad.has(Number(p.player_id)) ? '− убрать' : '+ в состав'}</button></td>
     </tr>`).join('');
 
     return `<div class="card">
       <div class="card-head"><div><h2>База игроков</h2><div class="sub">Найдено ${list.length} из ${state.players.length} · прогноз в очках за тур</div></div>
-        <select id="ep-field" data-change="ep-field" style="width:230px">
+        <select id="ep-field" class="filter-select" data-change="ep-field">
           <option value="ep_next" ${epField === 'ep_next' ? 'selected' : ''}>Прогноз: следующий тур</option>
           <option value="ep_balanced" ${epField === 'ep_balanced' ? 'selected' : ''}>Прогноз: баланс</option>
           <option value="ep_season" ${epField === 'ep_season' ? 'selected' : ''}>Прогноз: дистанция</option>
         </select></div>
       <div class="row wrap" style="gap:10px;margin-bottom:14px">
-        <div style="width:230px;position:relative"><input type="search" id="player-search" placeholder="Поиск игрока…" value="${E(f.search)}" data-change="search" /></div>
+        <div class="filter-search"><input type="search" id="player-search" placeholder="Поиск игрока…" value="${E(f.search)}" data-change="search" /></div>
         <div class="pill-group">${['', ...UI.POS_ORDER].map(pos => `<button class="pill ${f.position === pos ? 'active' : ''}" data-act="filter-pos" data-value="${pos}">${pos ? UI.posShort(pos) : 'Все'}</button>`).join('')}</div>
-        <select data-change="club" style="width:170px"><option value="">Все клубы</option>${state.clubs.map(c => `<option value="${E(c)}" ${f.club === c ? 'selected' : ''}>${E(c)}</option>`).join('')}</select>
-        <select data-change="min-minutes" style="width:170px"><option value="0">Любые минуты</option>
+        <select class="filter-select" data-change="club"><option value="">Все клубы</option>${state.clubs.map(c => `<option value="${E(c)}" ${f.club === c ? 'selected' : ''}>${E(c)}</option>`).join('')}</select>
+        <select class="filter-select" data-change="min-minutes"><option value="0">Любые минуты</option>
           <option value="180" ${f.minMinutes == 180 ? 'selected' : ''}>от 180 минут</option>
           <option value="450" ${f.minMinutes == 450 ? 'selected' : ''}>от 450 минут</option></select>
         <label class="switch"><input type="checkbox" data-change="only-fit" ${f.onlyFit ? 'checked' : ''}/> Без травм</label>
@@ -1542,7 +1591,31 @@
       const btn = e.target.closest('.nav-item');
       if (btn) navigate(btn.dataset.page);
     });
-    document.getElementById('menu-toggle').addEventListener('click', () => document.getElementById('sidebar').classList.toggle('open'));
+    document.getElementById('menu-toggle').addEventListener('click', () => {
+      setDrawer(!document.getElementById('sidebar').classList.contains('open'));
+    });
+    const sidebarClose = document.getElementById('sidebar-close');
+    if (sidebarClose) sidebarClose.addEventListener('click', () => setDrawer(false));
+    const scrim = document.getElementById('sidebar-scrim');
+    if (scrim) scrim.addEventListener('click', () => setDrawer(false));
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') setDrawer(false);
+    });
+
+    const bottomNav = document.getElementById('bottom-nav');
+    if (bottomNav) {
+      bottomNav.addEventListener('click', e => {
+        const item = e.target.closest('.bottom-item');
+        if (!item) return;
+        if (item.dataset.page) navigate(item.dataset.page);
+      });
+    }
+    const bottomMenu = document.getElementById('bottom-menu');
+    if (bottomMenu) bottomMenu.addEventListener('click', () => setDrawer(true));
+
+    setupInstallPrompt();
+    registerServiceWorker();
+
     document.getElementById('top-upload').addEventListener('click', () => document.getElementById('global-file').click());
     document.getElementById('profile-chip').addEventListener('click', openProfileSwitcher);
     const profileFile = document.getElementById('profile-file');
@@ -1896,6 +1969,88 @@
     } catch (err) { UI.toast(err.message, 'err'); }
   }
 
+  // ------------------------------------------------------------- PWA plumbing
+  let installEvent = null;
+  const INSTALL_DISMISS_KEY = 'fpl.install.dismissed';
+
+  function isStandalone() {
+    return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  }
+
+  function showInstallBanner(on) {
+    const banner = document.getElementById('install-banner');
+    if (!banner) return;
+    banner.classList.toggle('hidden', !on);
+    if (on) requestAnimationFrame(() => banner.classList.add('visible'));
+    else banner.classList.remove('visible');
+  }
+
+  function setupInstallPrompt() {
+    if (isStandalone()) return;
+    let dismissed = false;
+    try { dismissed = localStorage.getItem(INSTALL_DISMISS_KEY) === '1'; } catch (_) { /* ignore */ }
+
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+    const installBtn = document.getElementById('install-btn');
+    const closeBtn = document.getElementById('install-close');
+
+    if (closeBtn) closeBtn.addEventListener('click', () => {
+      showInstallBanner(false);
+      try { localStorage.setItem(INSTALL_DISMISS_KEY, '1'); } catch (_) { /* ignore */ }
+    });
+
+    window.addEventListener('appinstalled', () => {
+      showInstallBanner(false);
+      UI.toast('FPL Helper установлен на устройство');
+    });
+
+    // iOS Safari has no beforeinstallprompt: show a one-time manual hint.
+    if (isIOS) {
+      if (dismissed) return;
+      if (installBtn) {
+        installBtn.textContent = 'Как установить';
+        installBtn.addEventListener('click', () => {
+          showInstallBanner(false);
+          UI.modal({
+            title: 'Установка на iPhone',
+            body: `<div class="small" style="line-height:1.9">1. Нажмите кнопку <b>«Поделиться»</b> в Safari.<br/>2. Выберите <b>«На экран „Домой“»</b>.<br/>3. Подтвердите — иконка FPL Helper появится среди приложений и будет открываться без адресной строки.</div>`,
+          });
+        });
+      }
+      // Give the first render a moment before asking to install.
+      setTimeout(() => {
+        if (!dismissed) showInstallBanner(true);
+      }, 2500);
+      return;
+    }
+
+    window.addEventListener('beforeinstallprompt', e => {
+      e.preventDefault();
+      installEvent = e;
+      if (!dismissed) showInstallBanner(true);
+    });
+
+    if (installBtn) installBtn.addEventListener('click', async () => {
+      if (!installEvent) {
+        UI.toast('Откройте меню браузера и выберите «Добавить на главный экран»');
+        return;
+      }
+      showInstallBanner(false);
+      installEvent.prompt();
+      const choice = await installEvent.userChoice.catch(() => null);
+      if (choice && choice.outcome === 'accepted') UI.toast('Приложение установлено');
+      installEvent = null;
+    });
+  }
+
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator) || !navigator.serviceWorker) return;
+    if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(err => console.warn('service worker', err));
+    });
+  }
+
   // --------------------------------------------------------------------- init
   let booted = false;
   async function init() {
@@ -1905,6 +2060,10 @@
     UI.hydrateIcons();
     await loadBootstrap();
     await computeDashboard();
+    const startPage = pageFromURL();
+    if (startPage !== 'dashboard') navigate(startPage);
+    else syncHash('dashboard');
+    window.addEventListener('popstate', () => navigate(pageFromURL()));
   }
   document.addEventListener('DOMContentLoaded', init);
 })();
