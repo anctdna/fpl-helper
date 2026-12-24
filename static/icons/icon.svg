@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="FPL Helper">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9270ff"/>
+      <stop offset="1" stop-color="#34207a"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="115" fill="url(#bg)"/>
+  <text x="256" y="238" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="176" font-weight="800" fill="#ffffff">FPL</text>
+  <text x="256" y="300" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="38" letter-spacing="14" fill="#ded0ff">HELPER</text>
+  <rect x="169" y="342" width="174" height="18" rx="9" fill="#00e08a"/>
+</svg>

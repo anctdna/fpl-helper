@@ -100,6 +100,7 @@ const UI = (() => {
            ${actions ? `<div class="row wrap" style="margin-top:20px;justify-content:flex-end">${actions}</div>` : ''}
          </div>`;
     root.appendChild(overlay);
+    document.body.classList.add('modal-open');
     overlay.addEventListener('click', e => { if (e.target === overlay || e.target.closest('[data-close]')) closeModal(); });
     document.addEventListener('keydown', escapeHandler);
     if (onMount) onMount(overlay);
@@ -109,6 +110,7 @@ const UI = (() => {
   function closeModal() {
     document.getElementById('modal-root').innerHTML = '';
     document.removeEventListener('keydown', escapeHandler);
+    document.body.classList.remove('modal-open');
   }
   function confirmDialog(title, message, onConfirm, confirmLabel = 'Подтвердить') {
     const overlay = modal({

@@ -2,18 +2,32 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#080d18" />
+  <meta name="color-scheme" content="dark" />
+  <meta name="description" content="FPL Helper — прогноз ожидаемых очков, точная оптимизация состава MILP и рекомендации по трансферам, чипам и коэффициентам ставок." />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="FPL Helper" />
+  <meta name="format-detection" content="telephone=no" />
   <title>FPL Helper — конструктор лучшей команды</title>
+  <link rel="manifest" href="/manifest.json" />
   <link rel="stylesheet" href="/css/styles.css" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚽</text></svg>" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="/icons/icon-512.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png" />
 </head>
 <body>
   <div class="app-shell">
-    <aside class="sidebar" id="sidebar">
+    <div class="sidebar-scrim" id="sidebar-scrim" aria-hidden="true"></div>
+    <aside class="sidebar" id="sidebar" aria-label="Основная навигация">
       <div class="brand">
         <div class="brand-mark">FPL</div>
         <div class="brand-text"><strong>Helper</strong><span>оптимизатор состава</span></div>
+        <button class="icon-btn sidebar-close" id="sidebar-close" aria-label="Закрыть меню"><span data-icon="close"></span></button>
       </div>
       <nav class="nav" id="nav">
         <button class="nav-item active" data-page="dashboard"><span class="nav-ico" data-icon="grid"></span>Обзор</button>
@@ -35,7 +49,7 @@
 
     <div class="main">
       <header class="topbar">
-        <button class="icon-btn menu-toggle" id="menu-toggle" aria-label="Меню"><span data-icon="menu"></span></button>
+        <button class="icon-btn menu-toggle" id="menu-toggle" aria-label="Меню" aria-expanded="false"><span data-icon="menu"></span></button>
         <div class="topbar-title">
           <h1 id="page-title">Обзор</h1>
           <p id="page-subtitle">Ваш состав и прогноз на ближайшие туры</p>
@@ -50,7 +64,7 @@
             <span class="pulse"></span>
             <span id="dataset-label">Загрузка…</span>
           </div>
-          <button class="btn btn-primary" id="top-upload"><span data-icon="upload"></span> Загрузить CSV</button>
+          <button class="btn btn-primary" id="top-upload" aria-label="Загрузить CSV" title="Загрузить CSV"><span data-icon="upload"></span><span class="btn-label">Загрузить CSV</span></button>
         </div>
       </header>
 
@@ -65,6 +79,25 @@
         <section class="page" id="page-profiles"></section>
         <section class="page" id="page-settings"></section>
       </div>
+    </div>
+  </div>
+
+  <nav class="bottom-nav" id="bottom-nav" aria-label="Быстрая навигация">
+    <button class="bottom-item active" data-page="dashboard"><span class="bottom-ico" data-icon="grid"></span><span class="bottom-label">Обзор</span></button>
+    <button class="bottom-item" data-page="recommend"><span class="bottom-ico" data-icon="spark"></span><span class="bottom-label">Трансферы</span><span class="bottom-dot" id="bottom-dot"></span></button>
+    <button class="bottom-item" data-page="players"><span class="bottom-ico" data-icon="list"></span><span class="bottom-label">Игроки</span></button>
+    <button class="bottom-item" data-page="squad"><span class="bottom-ico" data-icon="users"></span><span class="bottom-label">Состав</span></button>
+    <button class="bottom-item" id="bottom-menu" aria-expanded="false" aria-controls="sidebar" aria-label="Открыть меню разделов"><span class="bottom-ico" data-icon="menu"></span><span class="bottom-label">Меню</span><span class="bottom-badge hidden" id="bottom-menu-badge"></span></button>
+  </nav>
+
+  <div class="install-banner hidden" id="install-banner" role="dialog" aria-label="Установить приложение">
+    <div class="install-text">
+      <strong>Установить FPL Helper</strong>
+      <span>Как обычное приложение на телефон — без магазина</span>
+    </div>
+    <div class="install-actions">
+      <button class="btn btn-primary btn-sm" id="install-btn">Установить</button>
+      <button class="icon-btn" id="install-close" aria-label="Скрыть"><span data-icon="close"></span></button>
     </div>
   </div>
 

@@ -52,9 +52,13 @@ BANNER = """
   ---------------------------------------------
   Интерфейс:  {url}
   API-доки:   {url}/api/docs
+{phone_line}
   Остановка:  Ctrl+C в этом окне
 
   Если браузер не открылся — скопируйте адрес выше.
+"""
+
+PHONE_LINE = """  Телефон:    {url}   ← откройте этот адрес на телефоне (та же Wi-Fi)
 """
 
 
@@ -289,6 +293,23 @@ def in_project_venv() -> bool:
         return False
 
 
+def lan_address() -> str | None:
+    """Best-effort local-network IP so a phone on the same Wi-Fi can connect."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        # No packet is actually sent: connect() only picks the outbound interface.
+        sock.connect(("8.8.8.8", 80))
+        address = sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    # Loopback and link-local (169.254.x — "no network") addresses are useless here.
+    if not address or address.startswith(("127.", "169.254.")):
+        return None
+    return address
+
+
 def is_our_server(port: int, host: str = "127.0.0.1") -> bool:
     try:
         url = f"http://{host}:{port}/api/health"
@@ -418,7 +439,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.no_browser:
         open_browser_when_ready(url, port)
-    print(BANNER.format(url=url), flush=True)
+    phone_line = ""
+    if args.host in ("0.0.0.0", "::", ""):
+        lan = lan_address()
+        if lan:
+            phone_line = PHONE_LINE.format(url=f"http://{lan}:{port}")
+    print(BANNER.format(url=url, phone_line=phone_line.rstrip("\n")), flush=True)
 
     import uvicorn
 
