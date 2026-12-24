@@ -840,7 +840,7 @@
             <button class="btn btn-ghost" style="margin-top:14px;width:100%" data-act="profile-export" data-id="${active.id}">
               ${UI.icon('download', 15)} Выгрузить команду в файл
             </button>
-            <div class="small muted" style="margin-top:8px">JSON с составом, банком, ценами покупки, настройками и чипами. Его можно загрузить на другом компьютере.</div>
+            <div class="small muted" style="margin-top:8px">JSON с составом, банком, ценами покупки, настройками и чипами. Его можно загрузить на другом устройстве.</div>
           </div>
         </div>
       </div>
@@ -2047,7 +2047,7 @@
     if (!('serviceWorker' in navigator) || !navigator.serviceWorker) return;
     if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(err => console.warn('service worker', err));
+      navigator.serviceWorker.register('sw.js').catch(err => console.warn('service worker', err));
     });
   }
 
